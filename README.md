@@ -6,6 +6,14 @@
 
 GridForecast ingests live grid data (from the [ENTSO-E Transparency Platform](https://transparency.entsoe.eu/)), forecasts electricity demand and renewable generation with **calibrated uncertainty**, monitors data drift, retrains automatically, and exposes a dashboard plus a natural-language reporting layer.
 
+## Why this project exists
+
+Electricity is hard to store, so the grid has to match supply and demand almost minute by minute. Every forecast error has a cost: if demand is underestimated, expensive backup plants have to be switched on at the last moment; if it is overestimated, power is produced and wasted. As more of Spain's electricity comes from wind and sun, which depend on the weather, getting this right gets harder.
+
+GridForecast answers a simple question: **how much electricity will Spain need tomorrow, and how sure are we?** It forecasts demand one day ahead, compares itself honestly against the grid operators' own published forecast, and attaches calibrated uncertainty to each prediction so a planner can see the risk, not just a single number.
+
+It is also a portfolio project: a small team building, in the open, the kind of system that runs in industry, with live data, honest out-of-sample evaluation, CI, monitoring and a dashboard. The longer write-up is in [`docs/project-story.md`](./docs/project-story.md).
+
 This repository is the single source of truth for the project. Before contributing, read [`CHARTER.md`](./CHARTER.md) for the vision, roles, methodology, and Definition of Done.
 
 ## Prerequisites
@@ -84,6 +92,9 @@ python src/build_silver.py
 # 3. Baseline day-ahead demand model, scored walk-forward against
 #    naive rules and ENTSO-E's official forecast
 python src/train_baseline.py --test-days 28
+
+# 4. Dashboard: actual demand vs our forecast vs ENTSO-E
+streamlit run app/dashboard.py
 ```
 
 The model needs at least `14 + test-days` days of history, so run the backfill once first.
@@ -127,7 +138,7 @@ We work on GitHub with two-week sprints and a Kanban board. In short:
 
 ## Dependencies
 
-Dependencies are intentionally minimal — only what the current milestone needs. scikit-learn arrived with the baseline model; MLflow, Streamlit, etc. will be added at their defined milestones, not up front.
+Dependencies are intentionally minimal — only what the current milestone needs. scikit-learn arrived with the baseline model and Streamlit with the dashboard prototype; MLflow, etc. will be added at their defined milestones, not up front.
 
 Once your environment works, lock exact versions for reproducibility:
 

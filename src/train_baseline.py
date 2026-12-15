@@ -29,7 +29,9 @@ Usage:
     python src/train_baseline.py                 # last 28 days as test set
     python src/train_baseline.py --test-days 14
 
-Output: a metrics table on screen and in reports/baseline_metrics.md.
+Output: a metrics table on screen and in reports/baseline_metrics.md, plus the
+walk-forward predictions in data/gold/baseline_predictions.parquet (gitignored),
+which the Streamlit dashboard reads.
 """
 
 import argparse
@@ -42,6 +44,7 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 
 SILVER_DIR = Path("data/silver")
 REPORT_PATH = Path("reports/baseline_metrics.md")
+PREDICTIONS_PATH = Path("data/gold/baseline_predictions.parquet")  # read by the dashboard
 TARGET = "demand"
 MIN_TRAIN_DAYS = 14   # refuse to fit a model on less history than this
 
@@ -170,7 +173,10 @@ def main() -> None:
     print(f"\nWalk-forward over {args.test_days} days, {table.attrs['n_points']} points:\n")
     print(table.round(2).to_string())
     write_report(table, results, args.test_days)
+    PREDICTIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    results.to_parquet(PREDICTIONS_PATH)
     print(f"\nReport saved to: {REPORT_PATH}")
+    print(f"Predictions saved to: {PREDICTIONS_PATH}")
 
 
 if __name__ == "__main__":

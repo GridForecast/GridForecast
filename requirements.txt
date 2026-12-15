@@ -9,3 +9,4 @@ pyarrow          # Parquet read/write for versioned storage
 python-dotenv    # Load the API token from a local .env file
 requests         # HTTP (used by the ENTSO-E client)
 scikit-learn     # Baseline forecasting model (modeling milestone)
+streamlit        # Dashboard prototype (app/dashboard.py)

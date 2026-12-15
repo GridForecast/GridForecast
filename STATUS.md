@@ -41,7 +41,9 @@ production-grade system rather than a one-off notebook.
 | **Historical backfill** | ⬜ **Next (Jalil)** | Run `ingest.py --start 2024-01-01 --end 2026-12-01` on Windows, then rebuild silver |
 | Baseline demand model | 🟨 Code ready | `src/train_baseline.py` — naive 24h/168h vs ENTSO-E vs gradient boosting, walk-forward; tested on synthetic data only |
 | Calibrated intervals (conformal) | ⬜ Pending | After the baseline has real numbers |
-| Deployment / dashboard | ⬜ Pending | Later milestone (Eliseo / David) |
+| Dashboard prototype | 🟨 Code ready | `app/dashboard.py` (Streamlit) — actual vs GBM vs ENTSO-E, error by hour/day, generation mix; branch `feat/dashboard` |
+| Project narrative | ✅ Drafted | "Why" section in README + `docs/project-story.md` |
+| Deployment | ⬜ Pending | Later milestone (Eliseo) |
 | Drift monitoring + retraining | ⬜ Pending | Later milestone (Eliseo) |
 | LLM reporting layer | ⬜ Stretch | Ambitious goal, cut first if time is tight |
 
@@ -86,6 +88,8 @@ GridForecast/
 │   ├── ingest.py           # Raw-layer ingestion from ENTSO-E (--start/--end)
 │   ├── build_silver.py     # Silver layer
 │   └── train_baseline.py   # Baseline day-ahead demand model + walk-forward metrics
+├── app/dashboard.py        # Streamlit dashboard prototype
+├── docs/project-story.md   # Portfolio write-up (why / how / what we can claim)
 ├── reports/                # Committed result tables (baseline_metrics.md)
 ├── notebooks/
 │   ├── 01_entsoe_api_connection.ipynb   # How we connect to the API (guide)
@@ -163,8 +167,9 @@ locally on `docs/project-status` on 2026-11-29 but never pushed. Today, on branc
   `prueba-github-actions` + `feat/silver-layer`; add a CI step that runs
   `train_baseline.py` on a small synthetic fixture so the modeling code can't silently break;
   draft how drift/coverage monitoring will consume walk-forward results.
-- **David:** Streamlit prototype reading the silver table + baseline predictions
-  (actual vs forecast vs ENTSO-E); README/portfolio write-up of the *why* of the project.
+- **David:** ~~Streamlit prototype + *why* write-up~~ drafted by Claude on 2026-12-15
+  (branch `feat/dashboard`, stacked on `feat/baseline-model`). David: review that PR, run
+  the dashboard on real data, polish the wording, and own it from here.
 
 Minor housekeeping still open: delete the stale remote branches `feat/silver-layer` and
 `prueba-github-actions` (and close PR #17).
@@ -179,3 +184,4 @@ Minor housekeeping still open: delete the stale remote branches `feat/silver-lay
 - CI workflow with ruff added by Eliseo.
 - **Silver layer merged (PR #18).**
 - 2026-12-15: backfill-ready ingestion, load-forecast feed, baseline model (branch `feat/baseline-model`).
+- 2026-12-15: Streamlit dashboard prototype + project narrative (branch `feat/dashboard`).
