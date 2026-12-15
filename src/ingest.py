@@ -10,18 +10,25 @@ layer following a medallion architecture:
   - Actual total load              -> type "load"
   - Generation by technology type  -> type "generation"
   - Wind and solar forecast        -> type "wind_solar_forecast"
+  - Day-ahead total load forecast  -> type "load_forecast"
+    (ENTSO-E's official demand forecast: the baseline our model must beat)
 
 This layer stores the raw data as it arrives from the source; cleaning and
 modeling happen later on downstream layers.
 
 Usage:
-    python src/ingest.py
+    python src/ingest.py                                  # last 7 days
+    python src/ingest.py --start 2024-01-01 --end 2026-12-01   # historical backfill
+
+entsoe-py splits long requests into monthly calls on its own, so a backfill
+of a couple of years works in one run (it just takes a few minutes).
 
 Requires:
     - A .env file at the project root with ENTSOE_API_TOKEN=<your_token>
     - The dependencies in requirements.txt installed
 """
 
+import argparse
 import os
 from pathlib import Path
 
@@ -48,11 +55,27 @@ def get_client() -> EntsoePandasClient:
     return EntsoePandasClient(api_key=token)
 
 
-def date_range():
-    """Return (start, end) for the last DAYS_BACK days, timezone-aware."""
-    end = pd.Timestamp.now(tz=TIMEZONE)
-    start = end - pd.Timedelta(days=DAYS_BACK)
-    return start, end
+def date_range(start: str | None = None, end: str | None = None):
+    """Return a timezone-aware (start, end) window.
+
+    With no arguments: the last DAYS_BACK days up to now. Dates given as
+    YYYY-MM-DD are read as local midnight in TIMEZONE; `end` is exclusive.
+    """
+    end_ts = pd.Timestamp(end, tz=TIMEZONE) if end else pd.Timestamp.now(tz=TIMEZONE)
+    if start:
+        start_ts = pd.Timestamp(start, tz=TIMEZONE)
+    else:
+        start_ts = end_ts - pd.Timedelta(days=DAYS_BACK)
+    if start_ts >= end_ts:
+        raise SystemExit(f"ERROR: start ({start_ts}) must be before end ({end_ts}).")
+    return start_ts, end_ts
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Download ENTSO-E data into the raw layer.")
+    parser.add_argument("--start", help="First day to download, YYYY-MM-DD (default: 7 days ago)")
+    parser.add_argument("--end", help="Day after the last one, YYYY-MM-DD (default: now)")
+    return parser.parse_args()
 
 
 def save(df: pd.DataFrame, data_type: str, start, end) -> Path:
@@ -103,9 +126,18 @@ def fetch_wind_solar_forecast(client, start, end):
     )
 
 
+def fetch_load_forecast(client, start, end):
+    """ENTSO-E's day-ahead total load forecast (the official benchmark)."""
+    data = client.query_load_forecast(COUNTRY_CODE, start=start, end=end)
+    if isinstance(data, pd.Series):
+        data = data.to_frame(name="Forecasted Load")
+    return data
+
+
 def main() -> None:
+    args = parse_args()
     client = get_client()
-    start, end = date_range()
+    start, end = date_range(args.start, args.end)
     print(f"Country: {COUNTRY_CODE} | Window: {start.date()} -> {end.date()}\n")
 
     # (label, function, data type for the output path)
@@ -113,6 +145,7 @@ def main() -> None:
         ("load", fetch_load, "load"),
         ("generation by technology", fetch_generation, "generation"),
         ("wind/solar forecast", fetch_wind_solar_forecast, "wind_solar_forecast"),
+        ("day-ahead load forecast", fetch_load_forecast, "load_forecast"),
     ]
 
     for label, fn, data_type in jobs:

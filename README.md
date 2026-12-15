@@ -71,6 +71,24 @@ python -c "import entsoe, pandas, dotenv; print('Environment OK')"
 
 If you see `Environment OK`, you're ready to work.
 
+## Running the pipeline
+
+```bash
+# 1. Raw (bronze) layer: download from ENTSO-E
+python src/ingest.py                                        # last 7 days
+python src/ingest.py --start 2024-01-01 --end 2026-12-01    # historical backfill (a few minutes)
+
+# 2. Silver layer: clean, align and combine every raw pull into one table
+python src/build_silver.py
+
+# 3. Baseline day-ahead demand model, scored walk-forward against
+#    naive rules and ENTSO-E's official forecast
+python src/train_baseline.py --test-days 28
+```
+
+The model needs at least `14 + test-days` days of history, so run the backfill once first.
+Results are written to `reports/baseline_metrics.md`.
+
 ## Project structure
 
 ```
@@ -109,7 +127,7 @@ We work on GitHub with two-week sprints and a Kanban board. In short:
 
 ## Dependencies
 
-Dependencies are intentionally minimal for now — just what the data ingestion phase needs. Modeling, MLOps, and dashboard libraries (scikit-learn, MLflow, Streamlit, etc.) will be added at their defined milestones, not up front.
+Dependencies are intentionally minimal — only what the current milestone needs. scikit-learn arrived with the baseline model; MLflow, Streamlit, etc. will be added at their defined milestones, not up front.
 
 Once your environment works, lock exact versions for reproducibility:
 

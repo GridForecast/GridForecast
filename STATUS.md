@@ -6,7 +6,7 @@
 > shipped, a decision made, a convention learned). It complements — it does not replace —
 > `CHARTER.md` (the fixed vision and rules).
 
-**Last updated:** 2026-11-29
+**Last updated:** 2026-12-15
 
 ---
 
@@ -24,9 +24,10 @@ production-grade system rather than a one-off notebook.
 - **Data source:** [ENTSO-E Transparency Platform](https://transparency.entsoe.eu/) —
   official open EU grid data (Reg. 543/2013), country `ES`, 15-minute resolution. Free,
   attribution to ENTSO-E required.
-- **Honesty guardrail:** the forecasting **model does not exist yet**. No accuracy metric
-  may be claimed (on a CV, in an interview, anywhere). The ENTSO-E wind/solar forecast is
-  the identified **baseline to beat** once modeling starts.
+- **Honesty guardrail:** the baseline model **code exists but has not been scored on real
+  history yet** (only 7 days of data were ingested). No accuracy metric may be claimed (on a
+  CV, in an interview, anywhere) until `reports/baseline_metrics.md` is generated from a real
+  backfill. ENTSO-E's official day-ahead load forecast (`fcst_load`) is the **baseline to beat**.
 
 ## 2. Current status
 
@@ -34,10 +35,12 @@ production-grade system rather than a one-off notebook.
 |------|-------|-------|
 | Repo, docs, CI | ✅ Done | `CHARTER.md`, `README.md`, `CLAUDE.md`, branch protection, GitHub Actions running `ruff` |
 | Data source + API access | ✅ Done | ENTSO-E chosen; token obtained and stored in local `.env` |
-| Raw / bronze ingestion | ✅ Done | `src/ingest.py` — load, generation, wind/solar forecast → Parquet |
+| Raw / bronze ingestion | ✅ Done | `src/ingest.py` — load, generation, wind/solar forecast, **ENTSO-E load forecast**; `--start/--end` for backfills |
 | EDA | ✅ Done | `notebooks/02_eda.ipynb` — seasonality, generation mix, forecast-vs-actual, data quality |
-| **Silver layer** | ✅ Done | `src/build_silver.py` — cleaned, aligned, model-ready table (merged in PR #18) |
-| Forecasting model | ⬜ **Next** | Not started — baseline model on the silver table |
+| Silver layer | ✅ Done | `src/build_silver.py` — combines every raw pull (newest wins), adds `fcst_load` |
+| **Historical backfill** | ⬜ **Next (Jalil)** | Run `ingest.py --start 2024-01-01 --end 2026-12-01` on Windows, then rebuild silver |
+| Baseline demand model | 🟨 Code ready | `src/train_baseline.py` — naive 24h/168h vs ENTSO-E vs gradient boosting, walk-forward; tested on synthetic data only |
+| Calibrated intervals (conformal) | ⬜ Pending | After the baseline has real numbers |
 | Deployment / dashboard | ⬜ Pending | Later milestone (Eliseo / David) |
 | Drift monitoring + retraining | ⬜ Pending | Later milestone (Eliseo) |
 | LLM reporting layer | ⬜ Stretch | Ambitious goal, cut first if time is tight |
@@ -54,9 +57,9 @@ data/raw/es/<type>/*.parquet        # bronze: raw pulls, one Parquet per window
     │  src/build_silver.py
     ▼
 data/silver/es_silver_<start>_<end>.parquet   # silver: cleaned, aligned, 0 nulls, model-ready
-    │  (next)
+    │  src/train_baseline.py  (walk-forward, day-ahead)
     ▼
-[ model ]  ─►  [ dashboard ] / [ monitoring ] / [ LLM report ]
+reports/baseline_metrics.md   ─►  (next: conformal intervals)  ─►  [ dashboard ] / [ monitoring ] / [ LLM report ]
 ```
 
 - **Raw:** three feeds — `load`, `generation`, `wind_solar_forecast` — saved verbatim as
@@ -80,8 +83,10 @@ GridForecast/
 ├── .gitignore / .gitattributes
 ├── .github/workflows/ci.yml   # ruff check on push/PR to main
 ├── src/
-│   ├── ingest.py           # Raw-layer ingestion from ENTSO-E
-│   └── build_silver.py     # Silver layer
+│   ├── ingest.py           # Raw-layer ingestion from ENTSO-E (--start/--end)
+│   ├── build_silver.py     # Silver layer
+│   └── train_baseline.py   # Baseline day-ahead demand model + walk-forward metrics
+├── reports/                # Committed result tables (baseline_metrics.md)
 ├── notebooks/
 │   ├── 01_entsoe_api_connection.ipynb   # How we connect to the API (guide)
 │   └── 02_eda.ipynb                     # Exploratory data analysis
@@ -103,8 +108,8 @@ GridForecast/
 
 - **Now (ingestion/data):** Python 3.11+, pandas, pyarrow/Parquet, entsoe-py, python-dotenv.
 - **Dev:** jupyterlab, nbstripout, matplotlib, ruff.
-- **Modeling (next):** seasonal-naive baseline + gradient boosting, walk-forward
-  out-of-sample validation, conformal prediction for calibrated intervals.
+- **Modeling:** scikit-learn (HistGradientBoosting) added; seasonal-naive baselines,
+  walk-forward validation. Next: conformal prediction for calibrated intervals.
 - **Later:** MLflow (tracking), Streamlit (dashboard), Azure (serverless, scale-to-zero).
 - **Rule:** add a dependency only when its milestone arrives, then update `requirements.txt`.
 
@@ -135,20 +140,34 @@ GridForecast/
 
 ## 8. Where we left off / next step
 
-Raw → silver pipeline is complete and merged (PR #18). The repo is fully in English, CI is
-green, and the silver table is validated on real data.
+**2026-12-15.** No repo activity since PR #18 (2026-10-14). `STATUS.md` was committed
+locally on `docs/project-status` on 2026-11-29 but never pushed. Today, on branch
+`feat/baseline-model` (built on top of it):
 
-**Next brick: the baseline forecasting model.**
-- Target: electricity demand (and, after, renewable generation) on the silver table.
-- Approach: start with a **seasonal-naive baseline**, then **gradient boosting**, evaluated
-  with **walk-forward (expanding-window) out-of-sample validation**.
-- Benchmark: beat ENTSO-E's own wind/solar forecast (the `fcst_*` columns).
-- Then layer calibrated uncertainty (conformal prediction) — the real differentiator.
-- Coordinate with Eliseo once the model exists, since drift/calibration monitoring sits
-  right next to modeling.
+- `ingest.py` accepts `--start/--end` (entsoe-py chunks long ranges per month) and adds the
+  `load_forecast` feed: ENTSO-E's official day-ahead demand forecast, the benchmark.
+- `build_silver.py` combines all raw files of a feed instead of only the latest, so a
+  backfill plus weekly pulls make one continuous table; adds `fcst_load`.
+- `train_baseline.py`: day-ahead setup (forecast day D with data up to end of D-1),
+  expanding-window walk-forward, MAE/RMSE/MAPE on identical timestamps for all models.
+  Verified on synthetic data; refuses to run on < 14 + test-days days.
+
+**Next steps, in order:**
+1. *(Jalil, Windows)* push the branch, open the PR, run the backfill + silver + baseline,
+   commit `reports/baseline_metrics.md` to the same PR. That is the first defensible number.
+2. Conformal prediction intervals on top of the GBM, with coverage checked walk-forward.
+3. Extend to wind/solar generation vs `fcst_wind_onshore` / `fcst_solar`.
+
+**Proposed tasks for the team (2026-12-15):**
+- **Eliseo:** review the baseline PR (leakage, validation); close PR #17 and delete
+  `prueba-github-actions` + `feat/silver-layer`; add a CI step that runs
+  `train_baseline.py` on a small synthetic fixture so the modeling code can't silently break;
+  draft how drift/coverage monitoring will consume walk-forward results.
+- **David:** Streamlit prototype reading the silver table + baseline predictions
+  (actual vs forecast vs ENTSO-E); README/portfolio write-up of the *why* of the project.
 
 Minor housekeeping still open: delete the stale remote branches `feat/silver-layer` and
-`prueba-github-actions`.
+`prueba-github-actions` (and close PR #17).
 
 ## 9. History (merged work)
 
@@ -159,3 +178,4 @@ Minor housekeeping still open: delete the stale remote branches `feat/silver-lay
 - Repo translated to English (PR #14/#15); EDA notebook (PR #16).
 - CI workflow with ruff added by Eliseo.
 - **Silver layer merged (PR #18).**
+- 2026-12-15: backfill-ready ingestion, load-forecast feed, baseline model (branch `feat/baseline-model`).
