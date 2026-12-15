@@ -40,7 +40,9 @@ production-grade system rather than a one-off notebook.
 | Silver layer | ✅ Done | `src/build_silver.py` — combines every raw pull (newest wins), adds `fcst_load` |
 | **Historical backfill** | ⬜ **Next (Jalil)** | Run `ingest.py --start 2024-01-01 --end 2026-12-01` on Windows, then rebuild silver |
 | Baseline demand model | 🟨 Code ready | `src/train_baseline.py` — naive 24h/168h vs ENTSO-E vs gradient boosting, walk-forward; tested on synthetic data only |
-| Calibrated intervals (conformal) | ⬜ Pending | After the baseline has real numbers |
+| Calibrated intervals (conformal) | 🟨 Code ready | Sequential split conformal, 80%/90%, coverage reported; band on the dashboard; branch `feat/conformal-intervals` |
+| Model tests in CI | 🟨 Code ready | `tests/` (pytest): leakage tests, scoring, interval validity; CI runs them; branch `test/model-ci` |
+| Monitoring design | 🟨 Draft | `docs/monitoring-design.md` for Eliseo to review/own; branch `docs/monitoring-design` |
 | Dashboard prototype | 🟨 Code ready | `app/dashboard.py` (Streamlit) — actual vs GBM vs ENTSO-E, error by hour/day, generation mix; branch `feat/dashboard` |
 | Project narrative | ✅ Drafted | "Why" section in README + `docs/project-story.md` |
 | Deployment | ⬜ Pending | Later milestone (Eliseo) |
@@ -156,17 +158,25 @@ locally on `docs/project-status` on 2026-11-29 but never pushed. Today, on branc
   expanding-window walk-forward, MAE/RMSE/MAPE on identical timestamps for all models.
   Verified on synthetic data; refuses to run on < 14 + test-days days.
 
+**Branch stack (merge in this order, one PR each):**
+1. `feat/baseline-model` (includes the STATUS.md commit) → 2. `feat/dashboard` →
+3. `feat/conformal-intervals` → 4. `test/model-ci`. Independent: `docs/monitoring-design`
+(branched from `main`). After each merge, GitHub retargets the next PR automatically if it
+was opened against the previous branch; otherwise rebase it on `main`.
+
 **Next steps, in order:**
-1. *(Jalil, Windows)* push the branch, open the PR, run the backfill + silver + baseline,
-   commit `reports/baseline_metrics.md` to the same PR. That is the first defensible number.
-2. Conformal prediction intervals on top of the GBM, with coverage checked walk-forward.
-3. Extend to wind/solar generation vs `fcst_wind_onshore` / `fcst_solar`.
+1. *(Jalil, Windows)* push the branches, run the backfill + silver + baseline, commit
+   `reports/baseline_metrics.md`. That is the first defensible number (point error *and*
+   interval coverage).
+2. If coverage is uneven by hour: Mondrian (per-hour) conformal; then adaptive conformal.
+3. `src/monitor.py` (data checks + daily scoring), per the monitoring design.
+4. Extend to wind/solar generation vs `fcst_wind_onshore` / `fcst_solar`.
 
 **Proposed tasks for the team (2026-12-15):**
-- **Eliseo:** review the baseline PR (leakage, validation); close PR #17 and delete
-  `prueba-github-actions` + `feat/silver-layer`; add a CI step that runs
-  `train_baseline.py` on a small synthetic fixture so the modeling code can't silently break;
-  draft how drift/coverage monitoring will consume walk-forward results.
+- **Eliseo:** review the baseline and CI PRs (leakage, validation); close PR #17 and delete
+  `prueba-github-actions` + `feat/silver-layer`. The CI tests and the monitoring design
+  were drafted by Claude on 2026-12-15: Eliseo reviews, decides the open questions in
+  `docs/monitoring-design.md`, and owns building `src/monitor.py` + the daily cron job.
 - **David:** ~~Streamlit prototype + *why* write-up~~ drafted by Claude on 2026-12-15
   (branch `feat/dashboard`, stacked on `feat/baseline-model`). David: review that PR, run
   the dashboard on real data, polish the wording, and own it from here.
@@ -185,3 +195,4 @@ Minor housekeeping still open: delete the stale remote branches `feat/silver-lay
 - **Silver layer merged (PR #18).**
 - 2026-12-15: backfill-ready ingestion, load-forecast feed, baseline model (branch `feat/baseline-model`).
 - 2026-12-15: Streamlit dashboard prototype + project narrative (branch `feat/dashboard`).
+- 2026-12-15: conformal intervals, model tests in CI, monitoring design draft.
