@@ -17,6 +17,7 @@ Requires (run once, in this order):
 
 from pathlib import Path
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -131,6 +132,42 @@ st.subheader("Actual demand vs forecasts")
 chart = window[["actual", *chosen]].rename(columns={"actual": "Actual", **MODEL_LABELS})
 st.line_chart(chart, y_label="MW")
 
+# --- Uncertainty: conformal prediction intervals ----------------------------------------
+if {"gbm_lo90", "gbm_hi90"} <= set(window.columns):
+    st.subheader("Our forecast with its uncertainty")
+    st.caption(
+        "The shaded band is a 90% prediction interval (split conformal, calibrated on the "
+        "model's own out-of-sample errors from the previous weeks). If it is honest, the "
+        "actual demand should fall inside it about 90% of the time."
+    )
+    level = st.radio("Interval", ["90%", "80%"], horizontal=True)
+    tag = level.rstrip("%")
+    band = window[["actual", "gbm", f"gbm_lo{tag}", f"gbm_hi{tag}"]].dropna()
+    band = band.rename(columns={f"gbm_lo{tag}": "lo", f"gbm_hi{tag}": "hi"})
+    band.index.name = "time"
+    band = band.reset_index()
+
+    inside = ((band["actual"] >= band["lo"]) & (band["actual"] <= band["hi"])).mean() * 100
+    c1, c2 = st.columns(2)
+    c1.metric(f"Coverage of the {level} interval", f"{inside:.1f}%",
+              delta=f"{inside - float(tag):+.1f} pts vs target", delta_color="off")
+    c2.metric("Mean interval width", f"{(band['hi'] - band['lo']).mean():,.0f} MW")
+
+    base = alt.Chart(band).encode(x=alt.X("time:T", title=None))
+    area = base.mark_area(opacity=0.25).encode(
+        y=alt.Y("lo:Q", title="MW", scale=alt.Scale(zero=False)), y2="hi:Q"
+    )
+    lines = base.transform_fold(["actual", "gbm"], as_=["series", "MW"]).mark_line().encode(
+        y="MW:Q",
+        color=alt.Color(
+            "series:N",
+            scale=alt.Scale(domain=["actual", "gbm"]),
+            legend=alt.Legend(title=None, labelExpr="datum.label == 'gbm' ? "
+                              "'GridForecast' : 'Actual'"),
+        ),
+    )
+    st.altair_chart(area + lines, width="stretch")
+
 # --- Where does each forecast miss? ---------------------------------------------------
 left, right = st.columns(2)
 with left:
@@ -154,5 +191,5 @@ if mix is not None:
 st.divider()
 st.caption(
     "Data: ENTSO-E Transparency Platform (Spain, 15-minute resolution). "
-    "Prototype dashboard; calibrated prediction intervals come next."
+    "Prototype dashboard."
 )

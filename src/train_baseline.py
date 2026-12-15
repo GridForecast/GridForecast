@@ -25,9 +25,18 @@ Validation: walk-forward with an expanding window. For each of the last
 TEST_DAYS days, the GBM is retrained on everything before that day and then
 predicts the whole day. No information from the test day leaks into training.
 
+Uncertainty: split conformal prediction, applied sequentially. The walk-forward
+also runs over CALIB_DAYS days *before* the test period. To build the interval
+for day D, we take the GBM's out-of-sample absolute errors on the CALIB_DAYS
+days just before D and use their (1 - alpha) quantile as the half-width:
+    interval = prediction +/- q
+If errors are exchangeable, the interval contains the real value at least
+(1 - alpha) of the time. We report the coverage actually achieved, so a broken
+promise is visible instead of assumed away.
+
 Usage:
-    python src/train_baseline.py                 # last 28 days as test set
-    python src/train_baseline.py --test-days 14
+    python src/train_baseline.py                 # 28 test days, 28 calibration days
+    python src/train_baseline.py --test-days 14 --calib-days 21
 
 Output: a metrics table on screen and in reports/baseline_metrics.md, plus the
 walk-forward predictions in data/gold/baseline_predictions.parquet (gitignored),
@@ -47,6 +56,7 @@ REPORT_PATH = Path("reports/baseline_metrics.md")
 PREDICTIONS_PATH = Path("data/gold/baseline_predictions.parquet")  # read by the dashboard
 TARGET = "demand"
 MIN_TRAIN_DAYS = 14   # refuse to fit a model on less history than this
+INTERVAL_LEVELS = (0.8, 0.9)   # nominal coverage of the conformal intervals
 
 
 def load_silver() -> pd.DataFrame:
@@ -92,19 +102,19 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
     return feats
 
 
-def walk_forward(df: pd.DataFrame, feats: pd.DataFrame, test_days: int) -> pd.DataFrame:
-    """Expanding-window walk-forward: retrain before each test day, predict that day."""
+def walk_forward(df: pd.DataFrame, feats: pd.DataFrame, n_days: int) -> pd.DataFrame:
+    """Expanding-window walk-forward over the last n_days: retrain before each day, predict it."""
     days = pd.Index(sorted(set(df.index.date)))
-    if len(days) < MIN_TRAIN_DAYS + test_days:
+    if len(days) < MIN_TRAIN_DAYS + n_days:
         raise SystemExit(
-            f"Need at least {MIN_TRAIN_DAYS + test_days} days of history, found {len(days)}. "
+            f"Need at least {MIN_TRAIN_DAYS + n_days} days of history, found {len(days)}. "
             "Backfill first, e.g. `python src/ingest.py --start 2024-01-01 --end 2026-12-01`, "
-            "or lower --test-days."
+            "or lower --test-days / --calib-days."
         )
 
     y = df[TARGET]
     preds = []
-    for day in days[-test_days:]:
+    for day in days[-n_days:]:
         train = df.index.date < day
         test = df.index.date == day
         model = HistGradientBoostingRegressor(max_iter=300, learning_rate=0.05, random_state=0)
@@ -120,9 +130,61 @@ def walk_forward(df: pd.DataFrame, feats: pd.DataFrame, test_days: int) -> pd.Da
     return out.dropna(subset=["gbm"])
 
 
+def conformal_quantile(abs_errors: np.ndarray, level: float) -> float:
+    """Split-conformal half-width: the k-th smallest error, k = ceil((n + 1) * level).
+
+    The +1 is the finite-sample correction that makes the coverage guarantee hold
+    exactly; k is capped at n (with very few errors the interval is the largest one).
+    """
+    n = len(abs_errors)
+    k = min(n, int(np.ceil((n + 1) * level)))
+    return float(np.sort(abs_errors)[k - 1])
+
+
+def add_conformal_intervals(results: pd.DataFrame, calib_days: int) -> pd.DataFrame:
+    """Add gbm_lo{XX}/gbm_hi{XX} columns, calibrated on the preceding calib_days days.
+
+    Only days with a full calibration window get intervals; the earlier
+    (calibration-only) days are dropped from the returned frame.
+    """
+    dates = pd.Series(results.index.date, index=results.index)
+    days = sorted(set(dates))
+    abs_err = (results["gbm"] - results["actual"]).abs()
+    out = results.copy()
+    for level in INTERVAL_LEVELS:
+        out[f"gbm_lo{level * 100:.0f}"] = np.nan
+        out[f"gbm_hi{level * 100:.0f}"] = np.nan
+
+    for i, day in enumerate(days[calib_days:], start=calib_days):
+        calib = dates.isin(days[i - calib_days:i]).to_numpy()
+        errors = abs_err[calib].dropna().to_numpy()
+        today = (dates == day).to_numpy()
+        for level in INTERVAL_LEVELS:
+            q = conformal_quantile(errors, level)
+            tag = f"{level * 100:.0f}"
+            out.loc[today, f"gbm_lo{tag}"] = out.loc[today, "gbm"] - q
+            out.loc[today, f"gbm_hi{tag}"] = out.loc[today, "gbm"] + q
+    return out[dates.isin(days[calib_days:]).to_numpy()]
+
+
+def interval_metrics(results: pd.DataFrame) -> pd.DataFrame:
+    """Achieved coverage and mean width of each conformal interval."""
+    rows = {}
+    for level in INTERVAL_LEVELS:
+        tag = f"{level * 100:.0f}"
+        lo, hi, y = results[f"gbm_lo{tag}"], results[f"gbm_hi{tag}"], results["actual"]
+        rows[f"{tag}% interval"] = {
+            "Target coverage (%)": level * 100,
+            "Achieved coverage (%)": ((y >= lo) & (y <= hi)).mean() * 100,
+            "Mean width (MW)": (hi - lo).mean(),
+        }
+    return pd.DataFrame(rows).T
+
+
 def metrics(results: pd.DataFrame) -> pd.DataFrame:
     """MAE, RMSE and MAPE per model, on the timestamps where every model has a value."""
-    models = [c for c in results.columns if c != "actual" and results[c].notna().any()]
+    models = [c for c in results.columns
+              if c != "actual" and "_lo" not in c and "_hi" not in c and results[c].notna().any()]
     common = results.dropna(subset=["actual", *models])
     rows = {}
     for m in models:
@@ -137,7 +199,9 @@ def metrics(results: pd.DataFrame) -> pd.DataFrame:
     return table
 
 
-def write_report(table: pd.DataFrame, results: pd.DataFrame, test_days: int) -> None:
+def write_report(
+    table: pd.DataFrame, intervals: pd.DataFrame, results: pd.DataFrame, test_days: int
+) -> None:
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
     start, end = results.index.min(), results.index.max()
     lines = [
@@ -157,6 +221,16 @@ def write_report(table: pd.DataFrame, results: pd.DataFrame, test_days: int) -> 
             for name, r in table.iterrows()
         ),
         "",
+        "## Prediction intervals (gbm, split conformal)",
+        "",
+        "| Interval | Target coverage (%) | Achieved coverage (%) | Mean width (MW) |",
+        "|---|---:|---:|---:|",
+        *(
+            f"| {name} | {r['Target coverage (%)']:.0f} | {r['Achieved coverage (%)']:.1f} "
+            f"| {r['Mean width (MW)']:.0f} |"
+            for name, r in intervals.iterrows()
+        ),
+        "",
     ]
     REPORT_PATH.write_text("\n".join(lines), encoding="utf-8")
 
@@ -164,15 +238,21 @@ def write_report(table: pd.DataFrame, results: pd.DataFrame, test_days: int) -> 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Walk-forward baseline demand forecast.")
     parser.add_argument("--test-days", type=int, default=28, help="days in the test set")
+    parser.add_argument("--calib-days", type=int, default=28,
+                        help="days of past out-of-sample errors used to calibrate intervals")
     args = parser.parse_args()
 
     df = load_silver()
-    results = walk_forward(df, build_features(df), args.test_days)
+    results = walk_forward(df, build_features(df), args.test_days + args.calib_days)
+    results = add_conformal_intervals(results, args.calib_days)
     table = metrics(results)
+    intervals = interval_metrics(results)
 
     print(f"\nWalk-forward over {args.test_days} days, {table.attrs['n_points']} points:\n")
     print(table.round(2).to_string())
-    write_report(table, results, args.test_days)
+    print("\nConformal prediction intervals (gbm):\n")
+    print(intervals.round(1).to_string())
+    write_report(table, intervals, results, args.test_days)
     PREDICTIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
     results.to_parquet(PREDICTIONS_PATH)
     print(f"\nReport saved to: {REPORT_PATH}")
