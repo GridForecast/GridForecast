@@ -26,7 +26,7 @@ class BaselineModel:
         self.lag_hours = lag_hours
         self._history: pd.Series | None = None
 
-    def fit(self, series: pd.Series) -> "BaselineModel":
+    def fit(self, series: pd.Series) -> BaselineModel:
         """Guarda la serie histórica usada como referencia."""
         self._history = series.sort_index().astype(float)
         return self
