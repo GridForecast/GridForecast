@@ -45,7 +45,9 @@ def test_baseline_no_data_leakage():
     preds = model.predict(predict_idx)
 
     # Cada predicción debe coincidir con el valor real 24h antes (no futuro).
-    expected = series.shift(24).reindex(predict_idx)
+    expected_index = predict_idx - pd.Timedelta(hours=24)
+    expected = series.reindex(expected_index)
+    expected.index = predict_idx
     pd.testing.assert_series_equal(preds, expected, check_names=False)
 
     # Todo el índice de predicción está estrictamente después del histórico.
