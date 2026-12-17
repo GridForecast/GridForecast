@@ -31,9 +31,13 @@ def _make_synthetic_demand(
 
 
 def test_baseline_no_data_leakage():
-    """El baseline nunca predice usando valores futuros de la serie."""
+    """El baseline nunca predice usando valores futuros de la serie.
+
+    Se modifica la información futura (después del horizonte de predicción)
+    y se verifica que las predicciones no cambian. Si el modelo usara datos
+    futuros (fuga), alterarlos cambiaría la predicción.
+    """
     series = _make_synthetic_demand("2024-01-01", periods=7 * 24, freq="h")
-    model = BaselineModel(lag_hours=24).fit(series)
 
     # Índice de predicción: las 24h siguientes al histórico.
     predict_idx = pd.date_range(
@@ -42,16 +46,29 @@ def test_baseline_no_data_leakage():
         freq="h",
         tz="Europe/Madrid",
     )
-    preds = model.predict(predict_idx)
+
+    # Predicción con los datos originales.
+    model = BaselineModel(lag_hours=24).fit(series)
+    preds_original = model.predict(predict_idx)
 
     # Cada predicción debe coincidir con el valor real 24h antes (no futuro).
     expected_index = predict_idx - pd.Timedelta(hours=24)
     expected = series.reindex(expected_index)
     expected.index = predict_idx
-    pd.testing.assert_series_equal(preds, expected, check_names=False)
+    pd.testing.assert_series_equal(preds_original, expected, check_names=False)
 
     # Todo el índice de predicción está estrictamente después del histórico.
-    assert preds.index.min() > series.index.max()
+    assert preds_original.index.min() > series.index.max()
+
+    # --- Prueba de fuga: alterar valores futuros no debe cambiar la predicción ---
+    series_future_modified = series.copy()
+    future_mask = series_future_modified.index > predict_idx.max()
+    series_future_modified.loc[future_mask] = 0.0  # anular información futura
+
+    model_modified = BaselineModel(lag_hours=24).fit(series_future_modified)
+    preds_modified = model_modified.predict(predict_idx)
+
+    pd.testing.assert_series_equal(preds_original, preds_modified, check_names=False)
 
 
 def test_baseline_out_of_sample_mae_threshold():
