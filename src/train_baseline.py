@@ -11,15 +11,17 @@ Targets (choose with --target):
     wind     onshore wind (gen_wind_onshore) benchmark: ENTSO-E wind forecast
                                              (fcst_wind_onshore)
 
-For solar and wind, ENTSO-E's own forecast is also an input feature: the model
-learns to *correct* the official forecast using recent history and the
-calendar (a common approach called forecast post-processing). Beating the
-benchmark then means the correction adds real information.
+The model does not start from scratch: it learns to *correct* ENTSO-E's official
+forecast (forecast post-processing). It is trained on the residual
+actual - official forecast, using recent forecast errors, recent history, the
+calendar and other day-ahead forecasts, and its prediction is
+official forecast + predicted residual. Beating the benchmark then means the
+correction adds real information. A day without an official forecast is not predicted.
 
 Forecasting setup ("day-ahead"):
     Every day D is forecast in one shot using only data up to the end of D-1.
     So every feature must be known at midnight before D: target lags of at
-    least 24 h, the calendar (including national holidays), the day-ahead
+    least 24 h, ENTSO-E's own errors on past days, the calendar (including national holidays), the day-ahead
     forecasts that ENTSO-E publishes on D-1 and, for demand, the temperature
     forecast made the day before (Open-Meteo, if src/ingest_weather.py was run). (Real market gate closure is around
     noon of D-1; midnight is a slightly optimistic simplification, documented
@@ -49,6 +51,8 @@ Usage:
     python src/train_baseline.py                         # demand, 28 + 28 days
     python src/train_baseline.py --target solar
     python src/train_baseline.py --target all --test-days 14 --calib-days 21
+    python src/train_baseline.py --target all --test-days 365 --refit-every 30 --tag year
+        # a full year, all seasons; monthly refits keep it to a couple of minutes
 
 Output: a metrics table on screen and in reports/<target>_metrics.md, plus the
 walk-forward predictions in data/gold/<target>_predictions.parquet
@@ -68,6 +72,12 @@ SILVER_DIR = Path("data/silver")
 REPORTS_DIR = Path("reports")
 GOLD_DIR = Path("data/gold")  # predictions, read by the dashboard
 MIN_TRAIN_DAYS = 14   # refuse to fit a model on less history than this
+# Chosen on a validation year (2025-10 to 2026-10) that ends before the calibration and
+# test days: strong regularization, because residuals are noisy.
+GBM_PARAMS = {
+    "max_iter": 300, "learning_rate": 0.03, "min_samples_leaf": 100,
+    "l2_regularization": 1.0, "early_stopping": False, "random_state": 0,
+}
 INTERVAL_LEVELS = (0.8, 0.9)   # nominal coverage of the conformal intervals
 
 # column: silver column to forecast; benchmark: ENTSO-E's forecast of it;
@@ -111,6 +121,18 @@ def spanish_holidays(index: pd.DatetimeIndex) -> np.ndarray:
     return np.array([d in national for d in index.date], dtype=int)
 
 
+def lag(series: pd.Series, hours: int) -> pd.Series:
+    """Value `hours` earlier, by timestamp; blank if that is still the forecast day.
+
+    On the 25-hour day in October, t - 24h can fall on the forecast day itself,
+    and that value is not known at midnight.
+    """
+    shifted = series.copy()
+    shifted.index = shifted.index + pd.Timedelta(hours=hours)
+    known = (series.index - pd.Timedelta(hours=hours)).date < series.index.date
+    return shifted.reindex(series.index).where(known)
+
+
 def build_features(df: pd.DataFrame, target: str = "demand") -> pd.DataFrame:
     """Build features that are all known at midnight before the forecast day.
 
@@ -123,17 +145,23 @@ def build_features(df: pd.DataFrame, target: str = "demand") -> pd.DataFrame:
     feats = pd.DataFrame(index=df.index)
 
     for hours in (24, 48, 168):
-        lagged = y.copy()
-        lagged.index = lagged.index + pd.Timedelta(hours=hours)
-        # On the 25-hour day in October, t - 24h can still be the forecast day itself:
-        # that value is not known at midnight, so blank it.
-        known = (df.index - pd.Timedelta(hours=hours)).date < df.index.date
-        feats[f"lag_{hours}h"] = lagged.reindex(df.index).where(known)
+        feats[f"lag_{hours}h"] = lag(y, hours)
 
     # Mean of the target over the previous full day (a level indicator).
     daily_mean = y.groupby(y.index.date).mean()
     prev_day = pd.Series([d - timedelta(days=1) for d in df.index.date], index=df.index)
     feats["prev_day_mean"] = prev_day.map(daily_mean).astype(float)
+
+    # The official forecast and how wrong it has been lately (same hour and on average).
+    if spec["benchmark"] in df:
+        feats["benchmark"] = df[spec["benchmark"]]
+        error = y - df[spec["benchmark"]]
+        for hours in (24, 48, 168):
+            feats[f"error_lag_{hours}h"] = lag(error, hours)
+        daily_error = error.groupby(error.index.date).mean()
+        weekly_error = daily_error.rolling(7, min_periods=3).mean()
+        feats["error_prev_day"] = prev_day.map(daily_error).astype(float)
+        feats["error_prev_7d"] = prev_day.map(weekly_error).astype(float)
 
     # Calendar (local time, Europe/Madrid). Holidays behave like Sundays for demand.
     feats["hour"] = df.index.hour + df.index.minute / 60
@@ -145,17 +173,24 @@ def build_features(df: pd.DataFrame, target: str = "demand") -> pd.DataFrame:
 
     # Day-ahead forecasts are published on D-1, so they are fair game.
     for col in spec["exog"]:
-        if col in df:
+        if col in df and col != spec["benchmark"]:
             feats[col] = df[col]
     return feats
 
 
 def walk_forward(
-    df: pd.DataFrame, feats: pd.DataFrame, n_days: int, target: str = "demand"
+    df: pd.DataFrame, feats: pd.DataFrame, n_days: int, target: str = "demand",
+    refit_every: int = 1,
 ) -> pd.DataFrame:
-    """Expanding-window walk-forward over the last n_days: retrain before each day, predict it."""
+    """Expanding-window walk-forward over the last n_days: train on the past, predict the day.
+
+    The model is refitted every `refit_every` days (default: daily). In between, the
+    older model is reused, so it still never sees the day it predicts.
+    """
     spec = TARGETS[target]
-    days = pd.Index(sorted(set(df.index.date)))
+    # Without an official forecast column at all, model the target directly.
+    base = df[spec["benchmark"]] if spec["benchmark"] in df else pd.Series(0.0, index=df.index)
+    days = pd.Index(sorted(set(df.index[base.notna()].date)))
     if len(days) < MIN_TRAIN_DAYS + n_days:
         raise SystemExit(
             f"Need at least {MIN_TRAIN_DAYS + n_days} days of history, found {len(days)}. "
@@ -164,13 +199,15 @@ def walk_forward(
         )
 
     y = df[spec["column"]]
+    residual = y - base
     preds = []
-    for day in days[-n_days:]:
-        train = (df.index.date < day) & y.notna().to_numpy()
+    for i, day in enumerate(days[-n_days:]):
+        train = (df.index.date < day) & residual.notna().to_numpy()
         test = df.index.date == day
-        model = HistGradientBoostingRegressor(max_iter=300, learning_rate=0.05, random_state=0)
-        model.fit(feats[train], y[train])
-        pred = model.predict(feats[test])
+        if i % refit_every == 0:
+            model = HistGradientBoostingRegressor(**GBM_PARAMS)
+            model.fit(feats[train], residual[train])
+        pred = base[test].to_numpy() + model.predict(feats[test])
         if spec["nonneg"]:
             pred = np.clip(pred, 0, None)
         preds.append(pd.Series(pred, index=df.index[test]))
@@ -274,9 +311,15 @@ def metrics(results: pd.DataFrame) -> pd.DataFrame:
 
 def write_report(
     target: str, table: pd.DataFrame, intervals: pd.DataFrame, results: pd.DataFrame,
-    test_days: int, calib_days: int,
+    test_days: int, calib_days: int, refit_every: int = 1, tag: str = "",
 ) -> Path:
-    path = REPORTS_DIR / f"{target}_metrics.md"
+    path = REPORTS_DIR / f"{target}_metrics{tag and '_' + tag}.md"
+    refit = "before each test day" if refit_every == 1 else f"every {refit_every} days"
+    options = f"--target {target} --test-days {test_days} --calib-days {calib_days}"
+    if refit_every != 1:
+        options += f" --refit-every {refit_every}"
+    if tag:
+        options += f" --tag {tag}"
     path.parent.mkdir(parents=True, exist_ok=True)
     start, end = results.index.min(), results.index.max()
     lines = [
@@ -286,12 +329,12 @@ def write_report(
             f"- Test period: {start:%Y-%m-%d} to {end:%Y-%m-%d} ({test_days} days, "
             f"{table.attrs['n_points']} points scored, same points for every model)"
         ),
-        "- Validation: expanding window, model retrained before each test day",
+        f"- Validation: expanding window, model retrained {refit}",
         (
             "- Intervals: split conformal per hour of day, calibrated on the previous "
             f"{calib_days} days"
         ),
-        f"- Generated by `python src/train_baseline.py --target {target}`",
+        f"- Generated by `python src/train_baseline.py {options}`",
         "",
         "| Model | MAE (MW) | RMSE (MW) | nMAE (%) |",
         "|---|---:|---:|---:|",
@@ -315,13 +358,18 @@ def write_report(
     return path
 
 
-def run(df: pd.DataFrame, target: str, test_days: int, calib_days: int) -> None:
+def run(
+    df: pd.DataFrame, target: str, test_days: int, calib_days: int,
+    refit_every: int = 1, tag: str = "",
+) -> None:
     """Train, score and save one target."""
     spec = TARGETS[target]
     if spec["column"] not in df:
         print(f"Skipping {target}: column {spec['column']} not in the silver table.")
         return
-    results = walk_forward(df, build_features(df, target), test_days + calib_days, target)
+    results = walk_forward(
+        df, build_features(df, target), test_days + calib_days, target, refit_every
+    )
     results = add_conformal_intervals(results, calib_days, nonneg=spec["nonneg"])
     table = metrics(results)
     intervals = interval_metrics(results)
@@ -332,8 +380,10 @@ def run(df: pd.DataFrame, target: str, test_days: int, calib_days: int) -> None:
     print("\nConformal prediction intervals (gbm):\n")
     print(intervals.round(1).to_string())
 
-    report = write_report(target, table, intervals, results, test_days, calib_days)
-    predictions = GOLD_DIR / f"{target}_predictions.parquet"
+    report = write_report(
+        target, table, intervals, results, test_days, calib_days, refit_every, tag
+    )
+    predictions = GOLD_DIR / f"{target}_predictions{tag and '_' + tag}.parquet"
     predictions.parent.mkdir(parents=True, exist_ok=True)
     results.to_parquet(predictions)
     print(f"\nReport saved to: {report}\nPredictions saved to: {predictions}")
@@ -346,12 +396,16 @@ def main() -> None:
     parser.add_argument("--test-days", type=int, default=28, help="days in the test set")
     parser.add_argument("--calib-days", type=int, default=28,
                         help="days of past out-of-sample errors used to calibrate intervals")
+    parser.add_argument("--refit-every", type=int, default=1,
+                        help="days between refits (default: 1, retrain daily)")
+    parser.add_argument("--tag", default="",
+                        help="suffix for the output files, so the default ones are kept")
     args = parser.parse_args()
 
     df = load_silver()
     targets = list(TARGETS) if args.target == "all" else [args.target]
     for target in targets:
-        run(df, target, args.test_days, args.calib_days)
+        run(df, target, args.test_days, args.calib_days, args.refit_every, args.tag)
 
 
 if __name__ == "__main__":
