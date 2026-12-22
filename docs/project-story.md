@@ -59,12 +59,15 @@ check:
 Be precise here; it is what an interviewer will probe.
 
 - **Done and running:** live ingestion, raw and silver layers, exploratory analysis,
-  CI with tests, day-ahead models for demand, solar and wind with walk-forward
+  a linter in CI, model tests, day-ahead models for demand, solar and wind with walk-forward
   evaluation and calibrated intervals, and the dashboard prototype.
-- **Not yet claimed:** an accuracy number on real history. The baseline will be scored
-  on a multi-year backfill; until `reports/<target>_metrics.md` exists from real data,
-  no metric is quoted anywhere.
-- **Next:** real-data results, drift monitoring, and deployment.
+- **Results:** over 365 days ending 2026-11-30, mean absolute error is 2.4% lower than
+  ENTSO-E's official forecast for demand, 28.6% for solar and 28.0% for wind, and the 80% and
+  90% intervals cover within 1.5 points of their target.
+- **Say this too:** that year overlaps the one used to choose the model settings. On the last
+  28 days, which were not used for that, the gain is a statistical tie. Details in
+  `STATUS.md`, section 8.
+- **Next:** drift monitoring, tests in CI, and deployment.
 
 ## Team
 

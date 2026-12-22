@@ -24,10 +24,8 @@ production-grade system rather than a one-off notebook.
 - **Data source:** [ENTSO-E Transparency Platform](https://transparency.entsoe.eu/) —
   official open EU grid data (Reg. 543/2013), country `ES`, 15-minute resolution. Free,
   attribution to ENTSO-E required.
-- **Honesty guardrail:** the baseline model **code exists but has not been scored on real
-  history yet** (only 7 days of data were ingested). No accuracy metric may be claimed (on a
-  CV, in an interview, anywhere) until `reports/<target>_metrics.md` is generated from a real
-  backfill. ENTSO-E's official day-ahead load forecast (`fcst_load`) is the **baseline to beat**.
+- **Honesty guardrail:** only quote numbers from `reports/`, always with their period and
+  the caveats in section 8. ENTSO-E's official day-ahead forecast is the **baseline to beat**.
 
 ## 2. Current status
 
@@ -38,14 +36,14 @@ production-grade system rather than a one-off notebook.
 | Raw / bronze ingestion | ✅ Done | `src/ingest.py` — load, generation, wind/solar forecast, **ENTSO-E load forecast**; `--start/--end` for backfills |
 | EDA | ✅ Done | `notebooks/02_eda.ipynb` — seasonality, generation mix, forecast-vs-actual, data quality |
 | Silver layer | ✅ Done | `src/build_silver.py` — combines every raw pull (newest wins), adds `fcst_load` |
-| **Historical backfill** | ⬜ **Next (Jalil)** | Run `ingest.py --start 2024-01-01 --end 2026-12-01` on Windows, then rebuild silver |
-| Baseline demand model | 🟨 Code ready | `src/train_baseline.py` — naive 24h/168h vs ENTSO-E vs gradient boosting, walk-forward; tested on synthetic data only |
-| Temperature feature | 🟨 Code ready | `src/ingest_weather.py`: Open-Meteo *previous-day* temperature forecasts, 6 cities, population-weighted; joined in silver, used by the demand model; branch `feat/weather` (not yet run against the live API) |
-| Solar + wind models | 🟨 Code ready | `--target solar/wind/all`; GBM post-processes ENTSO-E's own forecast; holidays feature; per-hour conformal intervals; branch `feat/renewables` |
-| Calibrated intervals (conformal) | 🟨 Code ready | Sequential split conformal, 80%/90%, coverage reported; band on the dashboard; branch `feat/conformal-intervals` |
-| Model tests in CI | 🟨 Code ready | `tests/` (pytest): leakage tests, scoring, interval validity; CI runs them; branch `test/model-ci` |
+| Historical backfill | ✅ Done | 2024-01-01 to 2026-11-30, 102,088 rows in silver; ENTSO-E published no wind/solar forecast on 9 days (e.g. 2026-11-06..12) |
+| Demand model | ✅ Scored on real data | `src/train_baseline.py`: applies half of a learned correction to ENTSO-E's forecast; results in section 8 |
+| Temperature feature | ✅ Runs on the live API | `src/ingest_weather.py`: Open-Meteo *previous-day* forecasts, 6 cities, population-weighted; small effect, see section 8 |
+| Solar + wind models | ✅ Scored on real data | `--target solar/wind/all`; learns ENTSO-E's forecast error; results in section 8 |
+| Calibrated intervals (conformal) | ✅ Checked on real data | Within 1.5 points of the 80%/90% targets over a year; low on wind in November 2026 |
+| Model tests | 🟨 Local only | `tests/` (pytest) pass locally; CI on this branch only runs `ruff`. The CI test job is in Eliseo's PR #19 |
 | Monitoring design | 🟨 Draft | `docs/monitoring-design.md` for Eliseo to review/own; branch `docs/monitoring-design` |
-| Dashboard prototype | 🟨 Code ready | `app/dashboard.py` (Streamlit) — actual vs GBM vs ENTSO-E, error by hour/day, generation mix; branch `feat/dashboard` |
+| Dashboard prototype | ✅ Loads real data | `app/dashboard.py` (Streamlit): the three targets load without errors |
 | Project narrative | ✅ Drafted | "Why" section in README + `docs/project-story.md` |
 | Deployment | ⬜ Pending | Later milestone (Eliseo) |
 | Drift monitoring + retraining | ⬜ Pending | Later milestone (Eliseo) |
@@ -150,34 +148,34 @@ GridForecast/
 
 ## 8. Where we left off / next step
 
-**2026-12-15.** No repo activity since PR #18 (2026-10-14). `STATUS.md` was committed
-locally on `docs/project-status` on 2026-11-29 but never pushed. Today, on branch
-`feat/baseline-model` (built on top of it):
+**2026-12-22.** First results on real data. MAE in MW, every model scored on the same quarter-hours:
 
-- `ingest.py` accepts `--start/--end` (entsoe-py chunks long ranges per month) and adds the
-  `load_forecast` feed: ENTSO-E's official day-ahead demand forecast, the benchmark.
-- `build_silver.py` combines all raw files of a feed instead of only the latest, so a
-  backfill plus weekly pulls make one continuous table; adds `fcst_load`.
-- `train_baseline.py`: day-ahead setup (forecast day D with data up to end of D-1),
-  expanding-window walk-forward, MAE/RMSE/MAPE on identical timestamps for all models.
-  Verified on synthetic data; refuses to run on < 14 + test-days days.
+| Target | Period | GBM | ENTSO-E | Gain vs ENTSO-E (95% CI) | Naive 24h / 168h | 80% / 90% interval coverage |
+|---|---|---:|---:|---:|---:|---:|
+| Demand | year | **373** | 382 | 2.4% (0.7 to 4.1) | 1910 / 1423 | 79.7 / 89.2 |
+| Solar | year | **660** | 923 | 28.6% (23.8 to 33.3) | 1177 / 1579 | 80.3 / 89.6 |
+| Wind | year | **711** | 989 | 28.0% (19.7 to 35.4) | 2514 / 3703 | 79.1 / 88.7 |
+| Demand | last 28 days | 363 | 368 | 1.5% (-3.3 to 5.0) | 1908 / 1258 | 76.9 / 87.5 |
+| Solar | last 28 days | 400 | 402 | 0.5% (-9.6 to 7.3) | 1155 / 1139 | 85.8 / 93.4 |
+| Wind | last 28 days | 680 | 699 | 2.7% (-2.2 to 8.8) | 3754 / 4638 | 73.4 / 84.3 |
 
-**Branch stack (merge in this order, one PR each):**
-1. `feat/baseline-model` (includes the STATUS.md commit) → 2. `feat/dashboard` →
-3. `feat/conformal-intervals` → 4. `test/model-ci` → 5. `feat/renewables` → 6. `feat/weather`. Independent: `docs/monitoring-design`
-(branched from `main`). After each merge, GitHub retargets the next PR automatically if it
-was opened against the previous branch; otherwise rebase it on `main`.
+- Year: 365 forecast days ending 2026-11-30, refit every 30 days. Last 28 days: refit daily. Confidence intervals: bootstrap over 7-day blocks.
+- **Caveat:** the year overlaps the validation year (2025-10-11 to 2026-10-05) used to pick the model settings. The last 28 days were not used to pick them; there the gain is a statistical tie.
+- The solar and wind gain comes from months when ENTSO-E's forecast is strongly biased (wind in February 2026: +2,133 MW on average). Curtailment is a plausible cause, not verified yet.
+- Interval coverage on wind is 5.7 to 6.6 points low in November, against about 1 point over the year.
+- Temperature helps when ENTSO-E's demand forecast is not an input (validation MAE 741 to 682), but adds almost nothing on top of it (375.8 to 374.7).
+
+Reproduce with `python src/run_pipeline.py --start 2024-01-01 --end 2026-12-01` (last 28 days)
+and `python src/train_baseline.py --target all --test-days 365 --refit-every 30 --tag year`.
+
+All the model work is in one pull request (`feat/weather` into `main`, PR #20).
+`docs/monitoring-design` is a separate branch, to merge into PR #19.
 
 **Next steps, in order:**
-1. *(Jalil, Windows)* push the branches, run
-   `python src/run_pipeline.py --start 2024-01-01 --end 2026-12-01`, commit
-   `reports/<target>_metrics.md`. That is the first defensible number (point error *and*
-   interval coverage).
-2. ~~Mondrian (per-hour) conformal~~ done in `feat/renewables`; next: adaptive conformal.
+1. Review and merge PR #19 and PR #20.
+2. Find out why ENTSO-E's wind and solar forecasts are biased in some months (curtailment?).
 3. `src/monitor.py` (data checks + daily scoring), per the monitoring design.
-4. ~~Extend to wind/solar~~ done in `feat/renewables`. ~~Temperature for demand~~ done in
-   `feat/weather`: run `python src/ingest_weather.py --start 2024-01-01 --end 2026-12-01`
-   once; if the API rejects `start_date/end_date` on that endpoint, tell Claude.
+4. Intervals that adapt faster when the error level changes (wind, November).
 
 **Proposed tasks for the team (2026-12-15):**
 - **Eliseo:** review the baseline and CI PRs (leakage, validation); close PR #17 and delete
@@ -205,3 +203,4 @@ Minor housekeeping still open: delete the stale remote branches `feat/silver-lay
 - 2026-12-15: conformal intervals, model tests in CI, monitoring design draft.
 - 2026-12-22: solar + wind targets, per-hour conformal intervals, Spanish holidays feature, dashboard target selector (branch `feat/renewables`).
 - 2026-12-22: day-ahead temperature feature from Open-Meteo (branch `feat/weather`).
+- 2026-12-22: historical backfill, first real results, model now corrects ENTSO-E's forecast (PR #20).
