@@ -81,6 +81,14 @@ If you see `Environment OK`, you're ready to work.
 
 ## Running the pipeline
 
+One command does everything below (first time: add `--start 2024-01-01 --end 2026-12-01`):
+
+```bash
+python src/run_pipeline.py
+```
+
+Or step by step:
+
 ```bash
 # 1. Raw (bronze) layer: download from ENTSO-E
 python src/ingest.py                                        # last 7 days

@@ -91,6 +91,7 @@ GridForecast/
 ├── src/
 │   ├── ingest.py           # Raw-layer ingestion from ENTSO-E (--start/--end)
 │   ├── ingest_weather.py   # Day-ahead temperature forecasts (Open-Meteo)
+│   ├── run_pipeline.py     # One command: ingest -> weather -> silver -> all models
 │   ├── build_silver.py     # Silver layer
 │   └── train_baseline.py   # Day-ahead models (demand/solar/wind) + walk-forward metrics
 ├── app/dashboard.py        # Streamlit dashboard prototype
@@ -168,7 +169,8 @@ locally on `docs/project-status` on 2026-11-29 but never pushed. Today, on branc
 was opened against the previous branch; otherwise rebase it on `main`.
 
 **Next steps, in order:**
-1. *(Jalil, Windows)* push the branches, run the backfill + silver + baseline, commit
+1. *(Jalil, Windows)* push the branches, run
+   `python src/run_pipeline.py --start 2024-01-01 --end 2026-12-01`, commit
    `reports/<target>_metrics.md`. That is the first defensible number (point error *and*
    interval coverage).
 2. ~~Mondrian (per-hour) conformal~~ done in `feat/renewables`; next: adaptive conformal.
