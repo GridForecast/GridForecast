@@ -125,7 +125,10 @@ def build_features(df: pd.DataFrame, target: str = "demand") -> pd.DataFrame:
     for hours in (24, 48, 168):
         lagged = y.copy()
         lagged.index = lagged.index + pd.Timedelta(hours=hours)
-        feats[f"lag_{hours}h"] = lagged.reindex(df.index)
+        # On the 25-hour day in October, t - 24h can still be the forecast day itself:
+        # that value is not known at midnight, so blank it.
+        known = (df.index - pd.Timedelta(hours=hours)).date < df.index.date
+        feats[f"lag_{hours}h"] = lagged.reindex(df.index).where(known)
 
     # Mean of the target over the previous full day (a level indicator).
     daily_mean = y.groupby(y.index.date).mean()

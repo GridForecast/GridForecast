@@ -31,6 +31,21 @@ def test_features_do_not_use_the_forecast_day(silver):
     )
 
 
+def test_lags_do_not_leak_on_the_25_hour_day(silver):
+    """When clocks go back, t - 24h can fall on the forecast day itself; it must be blank."""
+    autumn = silver.copy()
+    autumn.index = pd.date_range("2026-09-22", periods=len(silver), freq="15min",
+                                 tz="Europe/Madrid")
+    clock_change = autumn.index.date == pd.Timestamp("2026-10-25").date()
+    assert clock_change.sum() == 100
+    tampered = autumn.copy()
+    tampered.loc[clock_change, "demand"] += 10_000
+
+    pd.testing.assert_frame_equal(
+        build_features(autumn)[clock_change], build_features(tampered)[clock_change]
+    )
+
+
 @pytest.mark.parametrize("target", list(TARGETS))
 def test_walk_forward_predictions_do_not_see_the_future(silver, target):
     """The prediction for day D must not change if D's actual value changes."""
