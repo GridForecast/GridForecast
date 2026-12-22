@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 @pytest.fixture
 def silver() -> pd.DataFrame:
-    """35 days of synthetic 15-min demand with daily/weekly seasonality and noise.
+    """35 days of synthetic 15-min demand, solar and wind, with seasonality and noise.
 
     Shaped like the real silver table (Europe/Madrid index, demand + fcst_* columns),
     so the modeling code can be tested in CI without ENTSO-E access or real data.
@@ -30,6 +30,8 @@ def silver() -> pd.DataFrame:
     df = pd.DataFrame(
         {
             "demand": demand,
+            "gen_solar": solar * rng.uniform(0.6, 1.0, len(idx)),
+            "gen_wind_onshore": rng.uniform(2000, 9000, len(idx)),
             "fcst_solar": solar,
             "fcst_wind_onshore": rng.uniform(2000, 9000, len(idx)),
             "fcst_load": demand + rng.normal(0, 500, len(idx)),

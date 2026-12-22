@@ -89,18 +89,18 @@ python src/ingest.py --start 2024-01-01 --end 2026-12-01    # historical backfil
 # 2. Silver layer: clean, align and combine every raw pull into one table
 python src/build_silver.py
 
-# 3. Baseline day-ahead demand model, scored walk-forward against
-#    naive rules and ENTSO-E's official forecast, with conformal prediction intervals
-python src/train_baseline.py --test-days 28 --calib-days 28
+# 3. Day-ahead models for demand, solar and wind, scored walk-forward against
+#    naive rules and ENTSO-E's official forecasts, with conformal prediction intervals
+python src/train_baseline.py --target all --test-days 28 --calib-days 28
 
-# 4. Dashboard: actual demand vs our forecast vs ENTSO-E
+# 4. Dashboard: actual vs our forecast vs ENTSO-E, per target
 streamlit run app/dashboard.py
 ```
 
 The model needs at least `14 + test-days + calib-days` days of history, so run the backfill once first.
 
 Tests (also run by CI on every pull request): `python -m pytest -q`.
-Results are written to `reports/baseline_metrics.md`.
+Results are written to `reports/<target>_metrics.md`.
 
 ## Project structure
 

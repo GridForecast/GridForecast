@@ -6,7 +6,7 @@
 > shipped, a decision made, a convention learned). It complements — it does not replace —
 > `CHARTER.md` (the fixed vision and rules).
 
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-22
 
 ---
 
@@ -26,7 +26,7 @@ production-grade system rather than a one-off notebook.
   attribution to ENTSO-E required.
 - **Honesty guardrail:** the baseline model **code exists but has not been scored on real
   history yet** (only 7 days of data were ingested). No accuracy metric may be claimed (on a
-  CV, in an interview, anywhere) until `reports/baseline_metrics.md` is generated from a real
+  CV, in an interview, anywhere) until `reports/<target>_metrics.md` is generated from a real
   backfill. ENTSO-E's official day-ahead load forecast (`fcst_load`) is the **baseline to beat**.
 
 ## 2. Current status
@@ -40,6 +40,7 @@ production-grade system rather than a one-off notebook.
 | Silver layer | ✅ Done | `src/build_silver.py` — combines every raw pull (newest wins), adds `fcst_load` |
 | **Historical backfill** | ⬜ **Next (Jalil)** | Run `ingest.py --start 2024-01-01 --end 2026-12-01` on Windows, then rebuild silver |
 | Baseline demand model | 🟨 Code ready | `src/train_baseline.py` — naive 24h/168h vs ENTSO-E vs gradient boosting, walk-forward; tested on synthetic data only |
+| Solar + wind models | 🟨 Code ready | `--target solar/wind/all`; GBM post-processes ENTSO-E's own forecast; holidays feature; per-hour conformal intervals; branch `feat/renewables` |
 | Calibrated intervals (conformal) | 🟨 Code ready | Sequential split conformal, 80%/90%, coverage reported; band on the dashboard; branch `feat/conformal-intervals` |
 | Model tests in CI | 🟨 Code ready | `tests/` (pytest): leakage tests, scoring, interval validity; CI runs them; branch `test/model-ci` |
 | Monitoring design | 🟨 Draft | `docs/monitoring-design.md` for Eliseo to review/own; branch `docs/monitoring-design` |
@@ -63,7 +64,7 @@ data/raw/es/<type>/*.parquet        # bronze: raw pulls, one Parquet per window
 data/silver/es_silver_<start>_<end>.parquet   # silver: cleaned, aligned, 0 nulls, model-ready
     │  src/train_baseline.py  (walk-forward, day-ahead)
     ▼
-reports/baseline_metrics.md   ─►  (next: conformal intervals)  ─►  [ dashboard ] / [ monitoring ] / [ LLM report ]
+reports/<target>_metrics.md   ─►  (next: conformal intervals)  ─►  [ dashboard ] / [ monitoring ] / [ LLM report ]
 ```
 
 - **Raw:** three feeds — `load`, `generation`, `wind_solar_forecast` — saved verbatim as
@@ -89,7 +90,7 @@ GridForecast/
 ├── src/
 │   ├── ingest.py           # Raw-layer ingestion from ENTSO-E (--start/--end)
 │   ├── build_silver.py     # Silver layer
-│   └── train_baseline.py   # Baseline day-ahead demand model + walk-forward metrics
+│   └── train_baseline.py   # Day-ahead models (demand/solar/wind) + walk-forward metrics
 ├── app/dashboard.py        # Streamlit dashboard prototype
 ├── docs/project-story.md   # Portfolio write-up (why / how / what we can claim)
 ├── reports/                # Committed result tables (baseline_metrics.md)
@@ -160,17 +161,18 @@ locally on `docs/project-status` on 2026-11-29 but never pushed. Today, on branc
 
 **Branch stack (merge in this order, one PR each):**
 1. `feat/baseline-model` (includes the STATUS.md commit) → 2. `feat/dashboard` →
-3. `feat/conformal-intervals` → 4. `test/model-ci`. Independent: `docs/monitoring-design`
+3. `feat/conformal-intervals` → 4. `test/model-ci` → 5. `feat/renewables`. Independent: `docs/monitoring-design`
 (branched from `main`). After each merge, GitHub retargets the next PR automatically if it
 was opened against the previous branch; otherwise rebase it on `main`.
 
 **Next steps, in order:**
 1. *(Jalil, Windows)* push the branches, run the backfill + silver + baseline, commit
-   `reports/baseline_metrics.md`. That is the first defensible number (point error *and*
+   `reports/<target>_metrics.md`. That is the first defensible number (point error *and*
    interval coverage).
-2. If coverage is uneven by hour: Mondrian (per-hour) conformal; then adaptive conformal.
+2. ~~Mondrian (per-hour) conformal~~ done in `feat/renewables`; next: adaptive conformal.
 3. `src/monitor.py` (data checks + daily scoring), per the monitoring design.
-4. Extend to wind/solar generation vs `fcst_wind_onshore` / `fcst_solar`.
+4. ~~Extend to wind/solar~~ done in `feat/renewables`. Next modeling idea: weather
+   features (Open-Meteo, free) for demand (temperature drives heating/cooling load).
 
 **Proposed tasks for the team (2026-12-15):**
 - **Eliseo:** review the baseline and CI PRs (leakage, validation); close PR #17 and delete
@@ -196,3 +198,4 @@ Minor housekeeping still open: delete the stale remote branches `feat/silver-lay
 - 2026-12-15: backfill-ready ingestion, load-forecast feed, baseline model (branch `feat/baseline-model`).
 - 2026-12-15: Streamlit dashboard prototype + project narrative (branch `feat/dashboard`).
 - 2026-12-15: conformal intervals, model tests in CI, monitoring design draft.
+- 2026-12-22: solar + wind targets, per-hour conformal intervals, Spanish holidays feature, dashboard target selector (branch `feat/renewables`).

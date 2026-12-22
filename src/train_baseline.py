@@ -1,62 +1,96 @@
 """
-Baseline day-ahead demand forecast for GridForecast.
+Baseline day-ahead forecasts for GridForecast: demand, solar and wind.
 
-Answers one question honestly: how good is a simple, well-validated model at
-forecasting Spanish electricity demand one day ahead, compared with naive
-rules and with ENTSO-E's own official forecast?
+Answers one question honestly for each target: how good is a simple,
+well-validated model at forecasting it one day ahead, compared with naive rules
+and with ENTSO-E's own official forecast?
+
+Targets (choose with --target):
+    demand   electricity demand              benchmark: ENTSO-E load forecast (fcst_load)
+    solar    solar generation (gen_solar)    benchmark: ENTSO-E solar forecast (fcst_solar)
+    wind     onshore wind (gen_wind_onshore) benchmark: ENTSO-E wind forecast
+                                             (fcst_wind_onshore)
+
+For solar and wind, ENTSO-E's own forecast is also an input feature: the model
+learns to *correct* the official forecast using recent history and the
+calendar (a common approach called forecast post-processing). Beating the
+benchmark then means the correction adds real information.
 
 Forecasting setup ("day-ahead"):
     Every day D is forecast in one shot using only data up to the end of D-1.
-    So every feature must be known at midnight before D: demand lags of at
-    least 24 h, the calendar, and the day-ahead wind/solar forecasts that
-    ENTSO-E publishes on D-1. (Real market gate closure is around noon of D-1;
-    midnight is a slightly optimistic simplification, documented here on
-    purpose.)
+    So every feature must be known at midnight before D: target lags of at
+    least 24 h, the calendar (including national holidays), and the day-ahead
+    forecasts that ENTSO-E publishes on D-1. (Real market gate closure is around
+    noon of D-1; midnight is a slightly optimistic simplification, documented
+    here on purpose.)
 
 Models compared, on exactly the same timestamps:
-    naive_24h      demand at the same time yesterday
-    naive_168h     demand at the same time one week ago (seasonal naive)
-    entsoe         ENTSO-E's official day-ahead load forecast (fcst_load),
-                   if the load_forecast feed has been ingested
-    gbm            gradient boosting (scikit-learn HistGradientBoosting) on
-                   lag + calendar + wind/solar-forecast features
+    naive_24h      value at the same time yesterday
+    naive_168h     value at the same time one week ago (seasonal naive)
+    entsoe         ENTSO-E's official day-ahead forecast for the target
+    gbm            gradient boosting (scikit-learn HistGradientBoosting)
 
 Validation: walk-forward with an expanding window. For each of the last
 TEST_DAYS days, the GBM is retrained on everything before that day and then
 predicts the whole day. No information from the test day leaks into training.
 
-Uncertainty: split conformal prediction, applied sequentially. The walk-forward
-also runs over CALIB_DAYS days *before* the test period. To build the interval
-for day D, we take the GBM's out-of-sample absolute errors on the CALIB_DAYS
-days just before D and use their (1 - alpha) quantile as the half-width:
-    interval = prediction +/- q
-If errors are exchangeable, the interval contains the real value at least
-(1 - alpha) of the time. We report the coverage actually achieved, so a broken
-promise is visible instead of assumed away.
+Uncertainty: split conformal prediction, applied sequentially and per hour of
+day (Mondrian conformal). The walk-forward also runs over CALIB_DAYS days
+*before* the test period. To build the interval for hour h of day D, we take
+the GBM's out-of-sample absolute errors at hour h over the CALIB_DAYS days just
+before D and use their finite-sample-corrected (1 - alpha) quantile q:
+    interval = prediction +/- q   (clipped at 0 for generation)
+Calibrating per hour matters: a solar forecast is never wrong at midnight and
+very uncertain at noon, and demand is harder at the evening peak than at 4 am.
+We report the coverage actually achieved, so a broken promise is visible.
 
 Usage:
-    python src/train_baseline.py                 # 28 test days, 28 calibration days
-    python src/train_baseline.py --test-days 14 --calib-days 21
+    python src/train_baseline.py                         # demand, 28 + 28 days
+    python src/train_baseline.py --target solar
+    python src/train_baseline.py --target all --test-days 14 --calib-days 21
 
-Output: a metrics table on screen and in reports/baseline_metrics.md, plus the
-walk-forward predictions in data/gold/baseline_predictions.parquet (gitignored),
-which the Streamlit dashboard reads.
+Output: a metrics table on screen and in reports/<target>_metrics.md, plus the
+walk-forward predictions in data/gold/<target>_predictions.parquet
+(gitignored), which the Streamlit dashboard reads.
 """
 
 import argparse
 from datetime import timedelta
 from pathlib import Path
 
+import holidays
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
 SILVER_DIR = Path("data/silver")
-REPORT_PATH = Path("reports/baseline_metrics.md")
-PREDICTIONS_PATH = Path("data/gold/baseline_predictions.parquet")  # read by the dashboard
-TARGET = "demand"
+REPORTS_DIR = Path("reports")
+GOLD_DIR = Path("data/gold")  # predictions, read by the dashboard
 MIN_TRAIN_DAYS = 14   # refuse to fit a model on less history than this
 INTERVAL_LEVELS = (0.8, 0.9)   # nominal coverage of the conformal intervals
+
+# column: silver column to forecast; benchmark: ENTSO-E's forecast of it;
+# exog: day-ahead forecasts used as features; nonneg: clip predictions at 0.
+TARGETS = {
+    "demand": {
+        "column": "demand",
+        "benchmark": "fcst_load",
+        "exog": ["fcst_solar", "fcst_wind_onshore"],
+        "nonneg": False,
+    },
+    "solar": {
+        "column": "gen_solar",
+        "benchmark": "fcst_solar",
+        "exog": ["fcst_solar", "fcst_wind_onshore"],
+        "nonneg": True,
+    },
+    "wind": {
+        "column": "gen_wind_onshore",
+        "benchmark": "fcst_wind_onshore",
+        "exog": ["fcst_wind_onshore", "fcst_solar"],
+        "nonneg": True,
+    },
+}
 
 
 def load_silver() -> pd.DataFrame:
@@ -69,14 +103,22 @@ def load_silver() -> pd.DataFrame:
     return df
 
 
-def build_features(df: pd.DataFrame) -> pd.DataFrame:
+def spanish_holidays(index: pd.DatetimeIndex) -> np.ndarray:
+    """1 on Spanish national public holidays, else 0 (regional holidays are ignored)."""
+    years = range(index.year.min(), index.year.max() + 1)
+    national = holidays.Spain(years=years)
+    return np.array([d in national for d in index.date], dtype=int)
+
+
+def build_features(df: pd.DataFrame, target: str = "demand") -> pd.DataFrame:
     """Build features that are all known at midnight before the forecast day.
 
     Lags are taken by timestamp (t - 24h), not by row position, so gaps in the
     data produce NaN instead of silently shifting values. HistGradientBoosting
     handles NaN natively.
     """
-    y = df[TARGET]
+    spec = TARGETS[target]
+    y = df[spec["column"]]
     feats = pd.DataFrame(index=df.index)
 
     for hours in (24, 48, 168):
@@ -84,26 +126,31 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
         lagged.index = lagged.index + pd.Timedelta(hours=hours)
         feats[f"lag_{hours}h"] = lagged.reindex(df.index)
 
-    # Mean demand over the previous full day (a level indicator).
+    # Mean of the target over the previous full day (a level indicator).
     daily_mean = y.groupby(y.index.date).mean()
     prev_day = pd.Series([d - timedelta(days=1) for d in df.index.date], index=df.index)
     feats["prev_day_mean"] = prev_day.map(daily_mean).astype(float)
 
-    # Calendar (local time, Europe/Madrid).
+    # Calendar (local time, Europe/Madrid). Holidays behave like Sundays for demand.
     feats["hour"] = df.index.hour + df.index.minute / 60
     feats["dayofweek"] = df.index.dayofweek
     feats["month"] = df.index.month
+    feats["dayofyear"] = df.index.dayofyear
     feats["is_weekend"] = (df.index.dayofweek >= 5).astype(int)
+    feats["is_holiday"] = spanish_holidays(df.index)
 
-    # Day-ahead wind/solar forecasts are published on D-1, so they are fair game.
-    for col in ("fcst_solar", "fcst_wind_onshore"):
+    # Day-ahead forecasts are published on D-1, so they are fair game.
+    for col in spec["exog"]:
         if col in df:
             feats[col] = df[col]
     return feats
 
 
-def walk_forward(df: pd.DataFrame, feats: pd.DataFrame, n_days: int) -> pd.DataFrame:
+def walk_forward(
+    df: pd.DataFrame, feats: pd.DataFrame, n_days: int, target: str = "demand"
+) -> pd.DataFrame:
     """Expanding-window walk-forward over the last n_days: retrain before each day, predict it."""
+    spec = TARGETS[target]
     days = pd.Index(sorted(set(df.index.date)))
     if len(days) < MIN_TRAIN_DAYS + n_days:
         raise SystemExit(
@@ -112,21 +159,24 @@ def walk_forward(df: pd.DataFrame, feats: pd.DataFrame, n_days: int) -> pd.DataF
             "or lower --test-days / --calib-days."
         )
 
-    y = df[TARGET]
+    y = df[spec["column"]]
     preds = []
     for day in days[-n_days:]:
-        train = df.index.date < day
+        train = (df.index.date < day) & y.notna().to_numpy()
         test = df.index.date == day
         model = HistGradientBoostingRegressor(max_iter=300, learning_rate=0.05, random_state=0)
         model.fit(feats[train], y[train])
-        preds.append(pd.Series(model.predict(feats[test]), index=df.index[test]))
+        pred = model.predict(feats[test])
+        if spec["nonneg"]:
+            pred = np.clip(pred, 0, None)
+        preds.append(pd.Series(pred, index=df.index[test]))
 
     out = pd.DataFrame({"actual": y})
     out["gbm"] = pd.concat(preds)
     out["naive_24h"] = feats["lag_24h"]
     out["naive_168h"] = feats["lag_168h"]
-    if "fcst_load" in df:
-        out["entsoe"] = df["fcst_load"]
+    if spec["benchmark"] in df:
+        out["entsoe"] = df[spec["benchmark"]]
     return out.dropna(subset=["gbm"])
 
 
@@ -137,17 +187,27 @@ def conformal_quantile(abs_errors: np.ndarray, level: float) -> float:
     exactly; k is capped at n (with very few errors the interval is the largest one).
     """
     n = len(abs_errors)
+    if n == 0:
+        return np.nan
     k = min(n, int(np.ceil((n + 1) * level)))
     return float(np.sort(abs_errors)[k - 1])
 
 
-def add_conformal_intervals(results: pd.DataFrame, calib_days: int) -> pd.DataFrame:
+def add_conformal_intervals(
+    results: pd.DataFrame, calib_days: int, by_hour: bool = True, nonneg: bool = False
+) -> pd.DataFrame:
     """Add gbm_lo{XX}/gbm_hi{XX} columns, calibrated on the preceding calib_days days.
 
-    Only days with a full calibration window get intervals; the earlier
-    (calibration-only) days are dropped from the returned frame.
+    With by_hour=True (default) each hour of the day gets its own half-width,
+    calibrated only on errors made at that hour (Mondrian conformal). Only days
+    with a full calibration window get intervals; the earlier (calibration-only)
+    days are dropped from the returned frame.
     """
     dates = pd.Series(results.index.date, index=results.index)
+    groups = (
+        pd.Series(results.index.hour, index=results.index)
+        if by_hour else pd.Series(0, index=results.index)
+    )
     days = sorted(set(dates))
     abs_err = (results["gbm"] - results["actual"]).abs()
     out = results.copy()
@@ -156,14 +216,18 @@ def add_conformal_intervals(results: pd.DataFrame, calib_days: int) -> pd.DataFr
         out[f"gbm_hi{level * 100:.0f}"] = np.nan
 
     for i, day in enumerate(days[calib_days:], start=calib_days):
-        calib = dates.isin(days[i - calib_days:i]).to_numpy()
-        errors = abs_err[calib].dropna().to_numpy()
-        today = (dates == day).to_numpy()
-        for level in INTERVAL_LEVELS:
-            q = conformal_quantile(errors, level)
-            tag = f"{level * 100:.0f}"
-            out.loc[today, f"gbm_lo{tag}"] = out.loc[today, "gbm"] - q
-            out.loc[today, f"gbm_hi{tag}"] = out.loc[today, "gbm"] + q
+        in_calib = dates.isin(days[i - calib_days:i])
+        today = dates == day
+        for group in groups[today].unique():
+            calib = (in_calib & (groups == group)).to_numpy()
+            rows = (today & (groups == group)).to_numpy()
+            errors = abs_err[calib].dropna().to_numpy()
+            for level in INTERVAL_LEVELS:
+                q = conformal_quantile(errors, level)
+                tag = f"{level * 100:.0f}"
+                lo = out.loc[rows, "gbm"] - q
+                out.loc[rows, f"gbm_lo{tag}"] = lo.clip(lower=0) if nonneg else lo
+                out.loc[rows, f"gbm_hi{tag}"] = out.loc[rows, "gbm"] + q
     return out[dates.isin(days[calib_days:]).to_numpy()]
 
 
@@ -172,7 +236,8 @@ def interval_metrics(results: pd.DataFrame) -> pd.DataFrame:
     rows = {}
     for level in INTERVAL_LEVELS:
         tag = f"{level * 100:.0f}"
-        lo, hi, y = results[f"gbm_lo{tag}"], results[f"gbm_hi{tag}"], results["actual"]
+        valid = results.dropna(subset=["actual", f"gbm_lo{tag}", f"gbm_hi{tag}"])
+        lo, hi, y = valid[f"gbm_lo{tag}"], valid[f"gbm_hi{tag}"], valid["actual"]
         rows[f"{tag}% interval"] = {
             "Target coverage (%)": level * 100,
             "Achieved coverage (%)": ((y >= lo) & (y <= hi)).mean() * 100,
@@ -182,7 +247,11 @@ def interval_metrics(results: pd.DataFrame) -> pd.DataFrame:
 
 
 def metrics(results: pd.DataFrame) -> pd.DataFrame:
-    """MAE, RMSE and MAPE per model, on the timestamps where every model has a value."""
+    """MAE, RMSE and nMAE per model, on the timestamps where every model has a value.
+
+    nMAE = MAE / mean(actual). Unlike MAPE it stays meaningful when the actual
+    value is zero (solar at night), so it works for every target.
+    """
     models = [c for c in results.columns
               if c != "actual" and "_lo" not in c and "_hi" not in c and results[c].notna().any()]
     common = results.dropna(subset=["actual", *models])
@@ -192,7 +261,7 @@ def metrics(results: pd.DataFrame) -> pd.DataFrame:
         rows[m] = {
             "MAE (MW)": err.abs().mean(),
             "RMSE (MW)": np.sqrt((err**2).mean()),
-            "MAPE (%)": (err.abs() / common["actual"]).mean() * 100,
+            "nMAE (%)": err.abs().mean() / common["actual"].mean() * 100,
         }
     table = pd.DataFrame(rows).T.sort_values("MAE (MW)")
     table.attrs["n_points"] = len(common)
@@ -200,28 +269,34 @@ def metrics(results: pd.DataFrame) -> pd.DataFrame:
 
 
 def write_report(
-    table: pd.DataFrame, intervals: pd.DataFrame, results: pd.DataFrame, test_days: int
-) -> None:
-    REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    target: str, table: pd.DataFrame, intervals: pd.DataFrame, results: pd.DataFrame,
+    test_days: int, calib_days: int,
+) -> Path:
+    path = REPORTS_DIR / f"{target}_metrics.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
     start, end = results.index.min(), results.index.max()
     lines = [
-        "# Baseline day-ahead demand forecast — walk-forward results",
+        f"# Day-ahead {target} forecast — walk-forward results",
         "",
         (
             f"- Test period: {start:%Y-%m-%d} to {end:%Y-%m-%d} ({test_days} days, "
             f"{table.attrs['n_points']} points scored, same points for every model)"
         ),
         "- Validation: expanding window, model retrained before each test day",
-        "- Generated by `python src/train_baseline.py`",
+        (
+            "- Intervals: split conformal per hour of day, calibrated on the previous "
+            f"{calib_days} days"
+        ),
+        f"- Generated by `python src/train_baseline.py --target {target}`",
         "",
-        "| Model | MAE (MW) | RMSE (MW) | MAPE (%) |",
+        "| Model | MAE (MW) | RMSE (MW) | nMAE (%) |",
         "|---|---:|---:|---:|",
         *(
-            f"| {name} | {r['MAE (MW)']:.0f} | {r['RMSE (MW)']:.0f} | {r['MAPE (%)']:.2f} |"
+            f"| {name} | {r['MAE (MW)']:.0f} | {r['RMSE (MW)']:.0f} | {r['nMAE (%)']:.2f} |"
             for name, r in table.iterrows()
         ),
         "",
-        "## Prediction intervals (gbm, split conformal)",
+        "## Prediction intervals (gbm)",
         "",
         "| Interval | Target coverage (%) | Achieved coverage (%) | Mean width (MW) |",
         "|---|---:|---:|---:|",
@@ -232,31 +307,47 @@ def write_report(
         ),
         "",
     ]
-    REPORT_PATH.write_text("\n".join(lines), encoding="utf-8")
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+def run(df: pd.DataFrame, target: str, test_days: int, calib_days: int) -> None:
+    """Train, score and save one target."""
+    spec = TARGETS[target]
+    if spec["column"] not in df:
+        print(f"Skipping {target}: column {spec['column']} not in the silver table.")
+        return
+    results = walk_forward(df, build_features(df, target), test_days + calib_days, target)
+    results = add_conformal_intervals(results, calib_days, nonneg=spec["nonneg"])
+    table = metrics(results)
+    intervals = interval_metrics(results)
+
+    print(f"\n=== {target} === walk-forward over {test_days} days, "
+          f"{table.attrs['n_points']} points:\n")
+    print(table.round(2).to_string())
+    print("\nConformal prediction intervals (gbm):\n")
+    print(intervals.round(1).to_string())
+
+    report = write_report(target, table, intervals, results, test_days, calib_days)
+    predictions = GOLD_DIR / f"{target}_predictions.parquet"
+    predictions.parent.mkdir(parents=True, exist_ok=True)
+    results.to_parquet(predictions)
+    print(f"\nReport saved to: {report}\nPredictions saved to: {predictions}")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Walk-forward baseline demand forecast.")
+    parser = argparse.ArgumentParser(description="Walk-forward day-ahead baseline forecasts.")
+    parser.add_argument("--target", choices=[*TARGETS, "all"], default="demand",
+                        help="what to forecast (default: demand)")
     parser.add_argument("--test-days", type=int, default=28, help="days in the test set")
     parser.add_argument("--calib-days", type=int, default=28,
                         help="days of past out-of-sample errors used to calibrate intervals")
     args = parser.parse_args()
 
     df = load_silver()
-    results = walk_forward(df, build_features(df), args.test_days + args.calib_days)
-    results = add_conformal_intervals(results, args.calib_days)
-    table = metrics(results)
-    intervals = interval_metrics(results)
-
-    print(f"\nWalk-forward over {args.test_days} days, {table.attrs['n_points']} points:\n")
-    print(table.round(2).to_string())
-    print("\nConformal prediction intervals (gbm):\n")
-    print(intervals.round(1).to_string())
-    write_report(table, intervals, results, args.test_days)
-    PREDICTIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    results.to_parquet(PREDICTIONS_PATH)
-    print(f"\nReport saved to: {REPORT_PATH}")
-    print(f"Predictions saved to: {PREDICTIONS_PATH}")
+    targets = list(TARGETS) if args.target == "all" else [args.target]
+    for target in targets:
+        run(df, target, args.test_days, args.calib_days)
 
 
 if __name__ == "__main__":

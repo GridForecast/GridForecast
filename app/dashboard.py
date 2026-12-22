@@ -1,7 +1,7 @@
 """
 GridForecast dashboard (prototype).
 
-Shows, for Spain, how our day-ahead demand forecast compares with what
+Shows, for Spain, how our day-ahead forecasts (demand, solar, wind) compare with what
 actually happened and with ENTSO-E's official forecast, over the walk-forward
 test period produced by src/train_baseline.py. Every number on screen is
 computed from out-of-sample predictions only.
@@ -21,7 +21,8 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-PREDICTIONS_PATH = Path("data/gold/baseline_predictions.parquet")
+GOLD_DIR = Path("data/gold")  # <target>_predictions.parquet, written by train_baseline.py
+TARGET_LABELS = {"demand": "Demand", "solar": "Solar generation", "wind": "Wind generation"}
 SILVER_DIR = Path("data/silver")
 
 # Display names for the model columns written by train_baseline.py.
@@ -36,10 +37,11 @@ st.set_page_config(page_title="GridForecast", layout="wide")
 
 
 @st.cache_data
-def load_predictions() -> pd.DataFrame | None:
-    if not PREDICTIONS_PATH.exists():
+def load_predictions(target: str) -> pd.DataFrame | None:
+    path = GOLD_DIR / f"{target}_predictions.parquet"
+    if not path.exists():
         return None
-    df = pd.read_parquet(PREDICTIONS_PATH)
+    df = pd.read_parquet(path)
     # Streamlit charts handle naive local timestamps best; data is Europe/Madrid.
     df.index = df.index.tz_localize(None)
     return df
@@ -58,7 +60,7 @@ def load_generation_mix() -> pd.DataFrame | None:
 
 
 def mae_table(df: pd.DataFrame, models: list[str]) -> pd.DataFrame:
-    """MAE and MAPE per model on the rows where every selected model has a value."""
+    """MAE and nMAE per model on the rows where every selected model has a value."""
     common = df.dropna(subset=["actual", *models])
     rows = []
     for m in models:
@@ -66,27 +68,31 @@ def mae_table(df: pd.DataFrame, models: list[str]) -> pd.DataFrame:
         rows.append({
             "model": m,
             "MAE (MW)": err.mean(),
-            "MAPE (%)": (err / common["actual"]).mean() * 100,
+            "nMAE (%)": err.mean() / common["actual"].mean() * 100,
         })
     return pd.DataFrame(rows).set_index("model").sort_values("MAE (MW)")
 
 
 # --- Header -----------------------------------------------------------------
-st.title("GridForecast — Spanish electricity demand, one day ahead")
+st.title("GridForecast — Spain's electricity, one day ahead")
 st.caption(
-    "How well can we predict tomorrow's electricity demand, and do we beat the "
-    "grid operators' own forecast? All predictions below are out-of-sample "
-    "(walk-forward: the model never sees the day it predicts)."
+    "How well can we predict tomorrow's electricity demand and renewable output, and "
+    "do we beat the grid operators' own forecast? All predictions below are "
+    "out-of-sample (walk-forward: the model never sees the day it predicts)."
 )
 
-preds = load_predictions()
-if preds is None:
+ready = [t for t in TARGET_LABELS if (GOLD_DIR / f"{t}_predictions.parquet").exists()]
+if not ready:
     st.warning(
         "No predictions found yet. Run the pipeline first:\n\n"
         "```\npython src/ingest.py --start 2024-01-01 --end 2026-12-01\n"
-        "python src/build_silver.py\npython src/train_baseline.py\n```"
+        "python src/build_silver.py\npython src/train_baseline.py --target all\n```"
     )
     st.stop()
+
+target = st.sidebar.radio("What to forecast", ready, format_func=TARGET_LABELS.get)
+preds = load_predictions(target)
+what = TARGET_LABELS[target].lower()
 
 available = [m for m in MODEL_LABELS if m in preds and preds[m].notna().any()]
 
@@ -120,7 +126,7 @@ for col, (model, row) in zip(cols, scores.iterrows(), strict=True):
         f"{row['MAE (MW)']:,.0f} MW",
         delta=delta,
         delta_color="inverse",
-        help=f"Mean absolute error; MAPE {row['MAPE (%)']:.2f}%",
+        help=f"Mean absolute error; nMAE {row['nMAE (%)']:.2f}% of the mean actual value",
     )
 st.caption(
     f"Scored on {len(window.dropna(subset=['actual', *chosen])):,} quarter-hours, "
@@ -128,7 +134,7 @@ st.caption(
 )
 
 # --- Actual vs forecasts -----------------------------------------------------------
-st.subheader("Actual demand vs forecasts")
+st.subheader(f"Actual {what} vs forecasts")
 chart = window[["actual", *chosen]].rename(columns={"actual": "Actual", **MODEL_LABELS})
 st.line_chart(chart, y_label="MW")
 
@@ -138,7 +144,8 @@ if {"gbm_lo90", "gbm_hi90"} <= set(window.columns):
     st.caption(
         "The shaded band is a 90% prediction interval (split conformal, calibrated on the "
         "model's own out-of-sample errors from the previous weeks). If it is honest, the "
-        "actual demand should fall inside it about 90% of the time."
+        f"actual {what} should fall inside it about 90% of the time. The band is "
+        "calibrated separately for each hour of the day."
     )
     level = st.radio("Interval", ["90%", "80%"], horizontal=True)
     tag = level.rstrip("%")

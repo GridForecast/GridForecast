@@ -9,4 +9,5 @@ pyarrow          # Parquet read/write for versioned storage
 python-dotenv    # Load the API token from a local .env file
 requests         # HTTP (used by the ENTSO-E client)
 scikit-learn     # Baseline forecasting model (modeling milestone)
+holidays         # Spanish national holidays as a model feature
 streamlit        # Dashboard prototype (app/dashboard.py)

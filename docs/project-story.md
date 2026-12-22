@@ -19,12 +19,13 @@ how much should we trust that number?**
 GridForecast exists to answer that question for the Spanish grid, in a way anyone can
 check:
 
-1. **A day-ahead demand forecast**, quarter-hour by quarter-hour.
+1. **Day-ahead forecasts** of demand and of solar and wind generation, quarter-hour by
+   quarter-hour.
 2. **An honest comparison** against the forecast that ENTSO-E, the European network of
    grid operators, already publishes. Beating a naive rule is easy; beating the
    operators' own forecast is the real bar.
-3. **Calibrated uncertainty** (next milestone): a range around each prediction that
-   contains the real value as often as it claims to, so the risk is visible.
+3. **Calibrated uncertainty**: a range around each prediction that contains the real
+   value as often as it claims to, so the risk is visible.
 
 ## Who it is for
 
@@ -41,7 +42,10 @@ check:
 - **Pipeline:** a medallion layout. A raw layer keeps exactly what the API returned; a
   silver layer cleans and aligns everything into one table.
 - **Model:** gradient boosting on information that is really available the day before
-  (past demand, calendar, published wind/solar forecasts).
+  (past values, calendar and national holidays, published wind/solar forecasts). For
+  solar and wind the model learns to correct ENTSO-E's own forecast.
+- **Uncertainty:** conformal prediction intervals, calibrated per hour of the day on
+  the model's own out-of-sample errors.
 - **Evaluation:** walk-forward. The model is retrained before each test day and never
   sees the day it predicts. Every competitor is scored on the same quarter-hours.
 - **Dashboard:** a Streamlit app showing actual demand, our forecast and ENTSO-E's,
@@ -54,12 +58,12 @@ check:
 Be precise here; it is what an interviewer will probe.
 
 - **Done and running:** live ingestion, raw and silver layers, exploratory analysis,
-  CI, the baseline model with walk-forward evaluation, and the dashboard prototype.
+  CI with tests, day-ahead models for demand, solar and wind with walk-forward
+  evaluation and calibrated intervals, and the dashboard prototype.
 - **Not yet claimed:** an accuracy number on real history. The baseline will be scored
-  on a multi-year backfill; until `reports/baseline_metrics.md` exists from real data,
+  on a multi-year backfill; until `reports/<target>_metrics.md` exists from real data,
   no metric is quoted anywhere.
-- **Next:** calibrated prediction intervals (conformal prediction), renewable generation
-  forecasts, drift monitoring, and deployment.
+- **Next:** real-data results, drift monitoring, weather features, and deployment.
 
 ## Team
 
