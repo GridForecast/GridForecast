@@ -19,8 +19,9 @@ benchmark then means the correction adds real information.
 Forecasting setup ("day-ahead"):
     Every day D is forecast in one shot using only data up to the end of D-1.
     So every feature must be known at midnight before D: target lags of at
-    least 24 h, the calendar (including national holidays), and the day-ahead
-    forecasts that ENTSO-E publishes on D-1. (Real market gate closure is around
+    least 24 h, the calendar (including national holidays), the day-ahead
+    forecasts that ENTSO-E publishes on D-1 and, for demand, the temperature
+    forecast made the day before (Open-Meteo, if src/ingest_weather.py was run). (Real market gate closure is around
     noon of D-1; midnight is a slightly optimistic simplification, documented
     here on purpose.)
 
@@ -75,7 +76,7 @@ TARGETS = {
     "demand": {
         "column": "demand",
         "benchmark": "fcst_load",
-        "exog": ["fcst_solar", "fcst_wind_onshore"],
+        "exog": ["fcst_solar", "fcst_wind_onshore", "temp_fcst"],
         "nonneg": False,
     },
     "solar": {

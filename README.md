@@ -85,8 +85,9 @@ If you see `Environment OK`, you're ready to work.
 # 1. Raw (bronze) layer: download from ENTSO-E
 python src/ingest.py                                        # last 7 days
 python src/ingest.py --start 2024-01-01 --end 2026-12-01    # historical backfill (a few minutes)
+python src/ingest_weather.py --start 2024-01-01 --end 2026-12-01   # day-ahead temperature (Open-Meteo, optional)
 
-# 2. Silver layer: clean, align and combine every raw pull into one table
+# 2. Silver layer: clean, align and combine every raw pull (and weather, if present) into one table
 python src/build_silver.py
 
 # 3. Day-ahead models for demand, solar and wind, scored walk-forward against
@@ -151,3 +152,5 @@ pip freeze > requirements.txt
 ## License & attribution
 
 Data © ENTSO-E, used under EU Regulation 543/2013. Attribution to ENTSO-E as the source is required.
+
+Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0).

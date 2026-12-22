@@ -3,8 +3,9 @@ Build the silver layer for GridForecast.
 
 Reads the raw (bronze) layer produced by src/ingest.py, cleans and combines
 the data families (demand, generation, wind/solar forecast and, when present,
-ENTSO-E's day-ahead load forecast) into a single model-ready table, and saves
-it to data/silver/ as Parquet.
+ENTSO-E's day-ahead load forecast and the day-ahead temperature forecast from
+src/ingest_weather.py) into a single model-ready table, and saves it to
+data/silver/ as Parquet.
 
 All values are in MW. Cleaning steps:
   - Drop generation columns that are all zero for the country/window.
@@ -93,6 +94,16 @@ def main() -> None:
         silver = silver.join(clean_load_forecast(load_fcst), how="inner")
     else:
         print("Note: no load_forecast feed yet; re-run src/ingest.py to add fcst_load.")
+
+    # Optional: day-ahead temperature forecast (hourly) from src/ingest_weather.py.
+    # Each quarter-hour takes the value of its hour; a left join keeps rows even
+    # where weather is missing (the model handles NaN).
+    weather = read_feed("weather", required=False)
+    if weather is not None:
+        temp = weather["temp_fcst"].reindex(
+            silver.index, method="ffill", tolerance=pd.Timedelta("59min")
+        )
+        silver = silver.join(temp)
     silver = silver.sort_index()
     silver.index.name = "timestamp"
 

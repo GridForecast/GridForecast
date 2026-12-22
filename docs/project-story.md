@@ -42,7 +42,8 @@ check:
 - **Pipeline:** a medallion layout. A raw layer keeps exactly what the API returned; a
   silver layer cleans and aligns everything into one table.
 - **Model:** gradient boosting on information that is really available the day before
-  (past values, calendar and national holidays, published wind/solar forecasts). For
+  (past values, calendar and national holidays, published wind/solar forecasts, and the
+  temperature forecast made the day before). For
   solar and wind the model learns to correct ENTSO-E's own forecast.
 - **Uncertainty:** conformal prediction intervals, calibrated per hour of the day on
   the model's own out-of-sample errors.
@@ -63,7 +64,7 @@ Be precise here; it is what an interviewer will probe.
 - **Not yet claimed:** an accuracy number on real history. The baseline will be scored
   on a multi-year backfill; until `reports/<target>_metrics.md` exists from real data,
   no metric is quoted anywhere.
-- **Next:** real-data results, drift monitoring, weather features, and deployment.
+- **Next:** real-data results, drift monitoring, and deployment.
 
 ## Team
 
@@ -73,5 +74,5 @@ Be precise here; it is what an interviewer will probe.
 | Eliseo | MLOps & Monitoring |
 | David | Product & GenAI (dashboard, documentation, narrative) |
 
-*Data source: ENTSO-E Transparency Platform, used under its open-data terms with
-attribution.*
+*Data sources: ENTSO-E Transparency Platform, used under its open-data terms with
+attribution; weather forecasts by Open-Meteo.com (CC BY 4.0).*

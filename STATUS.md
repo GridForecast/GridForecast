@@ -40,6 +40,7 @@ production-grade system rather than a one-off notebook.
 | Silver layer | ✅ Done | `src/build_silver.py` — combines every raw pull (newest wins), adds `fcst_load` |
 | **Historical backfill** | ⬜ **Next (Jalil)** | Run `ingest.py --start 2024-01-01 --end 2026-12-01` on Windows, then rebuild silver |
 | Baseline demand model | 🟨 Code ready | `src/train_baseline.py` — naive 24h/168h vs ENTSO-E vs gradient boosting, walk-forward; tested on synthetic data only |
+| Temperature feature | 🟨 Code ready | `src/ingest_weather.py`: Open-Meteo *previous-day* temperature forecasts, 6 cities, population-weighted; joined in silver, used by the demand model; branch `feat/weather` (not yet run against the live API) |
 | Solar + wind models | 🟨 Code ready | `--target solar/wind/all`; GBM post-processes ENTSO-E's own forecast; holidays feature; per-hour conformal intervals; branch `feat/renewables` |
 | Calibrated intervals (conformal) | 🟨 Code ready | Sequential split conformal, 80%/90%, coverage reported; band on the dashboard; branch `feat/conformal-intervals` |
 | Model tests in CI | 🟨 Code ready | `tests/` (pytest): leakage tests, scoring, interval validity; CI runs them; branch `test/model-ci` |
@@ -89,6 +90,7 @@ GridForecast/
 ├── .github/workflows/ci.yml   # ruff check on push/PR to main
 ├── src/
 │   ├── ingest.py           # Raw-layer ingestion from ENTSO-E (--start/--end)
+│   ├── ingest_weather.py   # Day-ahead temperature forecasts (Open-Meteo)
 │   ├── build_silver.py     # Silver layer
 │   └── train_baseline.py   # Day-ahead models (demand/solar/wind) + walk-forward metrics
 ├── app/dashboard.py        # Streamlit dashboard prototype
@@ -161,7 +163,7 @@ locally on `docs/project-status` on 2026-11-29 but never pushed. Today, on branc
 
 **Branch stack (merge in this order, one PR each):**
 1. `feat/baseline-model` (includes the STATUS.md commit) → 2. `feat/dashboard` →
-3. `feat/conformal-intervals` → 4. `test/model-ci` → 5. `feat/renewables`. Independent: `docs/monitoring-design`
+3. `feat/conformal-intervals` → 4. `test/model-ci` → 5. `feat/renewables` → 6. `feat/weather`. Independent: `docs/monitoring-design`
 (branched from `main`). After each merge, GitHub retargets the next PR automatically if it
 was opened against the previous branch; otherwise rebase it on `main`.
 
@@ -171,8 +173,9 @@ was opened against the previous branch; otherwise rebase it on `main`.
    interval coverage).
 2. ~~Mondrian (per-hour) conformal~~ done in `feat/renewables`; next: adaptive conformal.
 3. `src/monitor.py` (data checks + daily scoring), per the monitoring design.
-4. ~~Extend to wind/solar~~ done in `feat/renewables`. Next modeling idea: weather
-   features (Open-Meteo, free) for demand (temperature drives heating/cooling load).
+4. ~~Extend to wind/solar~~ done in `feat/renewables`. ~~Temperature for demand~~ done in
+   `feat/weather`: run `python src/ingest_weather.py --start 2024-01-01 --end 2026-12-01`
+   once; if the API rejects `start_date/end_date` on that endpoint, tell Claude.
 
 **Proposed tasks for the team (2026-12-15):**
 - **Eliseo:** review the baseline and CI PRs (leakage, validation); close PR #17 and delete
@@ -199,3 +202,4 @@ Minor housekeeping still open: delete the stale remote branches `feat/silver-lay
 - 2026-12-15: Streamlit dashboard prototype + project narrative (branch `feat/dashboard`).
 - 2026-12-15: conformal intervals, model tests in CI, monitoring design draft.
 - 2026-12-22: solar + wind targets, per-hour conformal intervals, Spanish holidays feature, dashboard target selector (branch `feat/renewables`).
+- 2026-12-22: day-ahead temperature feature from Open-Meteo (branch `feat/weather`).
