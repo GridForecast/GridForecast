@@ -13,8 +13,10 @@ All values are in MW. Cleaning steps:
     (demand, gen_*, fcst_*).
   - Combine every raw file of a feed (e.g. a historical backfill plus later
     weekly pulls) into one series; where windows overlap, the newest pull wins.
-  - Align the sources on a shared 15-min timestamp index (inner join)
-    so every row is complete.
+  - Align the sources on a shared 15-min timestamp index. Actuals (demand and
+    generation) are inner-joined; forecasts are left-joined, so a day on which
+    ENTSO-E did not publish one forecast (e.g. wind/solar on 2026-11-06..12)
+    keeps its actual values, with NaN in the missing forecast columns.
 
 Usage:
     python src/build_silver.py
@@ -87,11 +89,11 @@ def main() -> None:
     silver = (
         clean_load(read_feed("load"))
         .join(clean_generation(read_feed("generation")), how="inner")
-        .join(clean_forecast(read_feed("wind_solar_forecast")), how="inner")
+        .join(clean_forecast(read_feed("wind_solar_forecast")), how="left")
     )
     load_fcst = read_feed("load_forecast", required=False)
     if load_fcst is not None:
-        silver = silver.join(clean_load_forecast(load_fcst), how="inner")
+        silver = silver.join(clean_load_forecast(load_fcst), how="left")
     else:
         print("Note: no load_forecast feed yet; re-run src/ingest.py to add fcst_load.")
 
