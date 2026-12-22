@@ -1,0 +1,71 @@
+name: Daily monitoring
+
+on:
+  schedule:
+    # 06:00 UTC every day (08:00 in Madrid, summer time)
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  monitor:
+    name: Data, error and interval coverage checks
+    runs-on: ubuntu-24.04
+
+    env:
+      # Configure ENTSOE_API_TOKEN in Settings -> Secrets and variables -> Actions.
+      ENTSOE_API_TOKEN: ${{ secrets.ENTSOE_API_TOKEN }}
+
+    steps:
+      - name: Descargar el repositorio
+        uses: actions/checkout@v7
+
+      - name: Preparar Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # GitHub runners are ephemeral: restore the raw/silver/gold history from
+      # the most recent cache so walk-forward and 14-day windows have context.
+      - name: Restaurar historial de datos
+        uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: gridforecast-data-${{ github.run_id }}
+          restore-keys: |
+            gridforecast-data-
+
+      - name: Actualizar datos y silver
+        run: |
+          python src/ingest.py
+          python src/build_silver.py
+
+      - name: Recalcular predicciones walk-forward
+        run: python src/train_baseline.py --target all --test-days 14 --calib-days 28 --tag monitor
+
+      # --strict makes the job fail (and GitHub email the team) on a red alert.
+      - name: Ejecutar chequeos de monitoreo
+        run: python src/monitor.py --tag monitor --strict
+
+      - name: Guardar historial de datos
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data
+          key: gridforecast-data-${{ github.run_id }}
+
+      - name: Publicar informe de monitoreo
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: monitoring-report
+          path: data/monitoring/report_*.md
+          if-no-files-found: warn
