@@ -108,8 +108,26 @@ streamlit run app/dashboard.py
 
 The model needs at least `14 + test-days + calib-days` days of history, so run the backfill once first.
 
-Tests (also run by CI on every pull request): `python -m pytest -q`.
+Tests: `python -m pytest -q`.
 Results are written to `reports/<target>_metrics.md`.
+
+## Dashboard
+
+```bash
+streamlit run app/dashboard.py
+```
+
+Five tabs compare our forecasts with reality and with ENTSO-E's official ones: overview, forecast, errors, uncertainty and generation mix. To see a full year instead of only the last 28 days, first run:
+
+```bash
+python src/train_baseline.py --target all --test-days 365 --refit-every 30 --tag year
+```
+
+![Overview tab: error of GridForecast and ENTSO-E for demand, solar and wind](docs/img/dashboard-overview.png)
+
+![Forecast tab: actual demand, our forecast with its uncertainty bands, and ENTSO-E's forecast](docs/img/dashboard-forecast.png)
+
+The full-year test overlaps the period used to tune the model. On the last 28 days, which were not used for tuning, our edge over ENTSO-E is a statistical tie. Details in [`docs/project-story.md`](./docs/project-story.md).
 
 ## Project structure
 
@@ -120,7 +138,10 @@ GridForecast/
 ├── requirements.txt    # Python dependencies
 ├── .env.example        # Template for environment variables (copy to .env)
 ├── .gitignore          # Files Git should ignore
-├── src/                # Source code (added as the project grows)
+├── src/                # Pipeline: ingestion, silver layer, models
+├── app/                # Streamlit dashboard
+├── reports/            # Result tables
+├── docs/               # Project story and screenshots
 ├── data/               # Local data (ignored by Git)
 └── notebooks/          # Exploratory notebooks
 ```
