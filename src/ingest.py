@@ -138,15 +138,28 @@ def fetch_load_forecast(client, start, end):
     return data
 
 
+def is_temporary(error: Exception) -> bool:
+    """Timeouts, rate limiting (429) and server errors (5xx) are worth retrying."""
+    if isinstance(error, requests.HTTPError) and error.response is not None:
+        return error.response.status_code == 429 or error.response.status_code >= 500
+    return isinstance(error, requests.Timeout)
+
+
+def describe(error: Exception) -> str:
+    """Error type and HTTP status only: the full message can contain the API token."""
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    return type(error).__name__ + (f" {status}" if status else "")
+
+
 def fetch_with_retry(fn, client, start, end) -> pd.DataFrame:
-    """Call a fetch function, retrying read timeouts (entsoe-py only retries lost connections)."""
+    """Call a fetch function, retrying temporary errors (entsoe-py only retries lost connections)."""
     for attempt in range(1, ATTEMPTS + 1):
         try:
             return fn(client, start, end)
-        except requests.Timeout:
-            if attempt == ATTEMPTS:
+        except requests.RequestException as e:
+            if attempt == ATTEMPTS or not is_temporary(e):
                 raise
-            print(f"  timeout, retrying ({attempt}/{ATTEMPTS - 1}) ...", flush=True)
+            print(f"  {describe(e)}, retrying ({attempt}/{ATTEMPTS - 1}) ...", flush=True)
             time.sleep(10 * attempt)
 
 
@@ -174,8 +187,7 @@ def main() -> None:
             print(f"  OK  {len(df)} rows, {df.shape[1]} column(s)  ->  {rel}")
         except Exception as e:  # noqa: BLE001
             # Intentionally catch failures per job so other downloads can continue.
-            # Only the error type is printed: the message can contain the URL with the API token.
-            print(f"  ERROR downloading {label}: {type(e).__name__}")
+            print(f"  ERROR downloading {label}: {describe(e)}")
             failed.append(label)
 
     if failed:
