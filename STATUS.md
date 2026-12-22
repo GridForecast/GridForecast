@@ -43,7 +43,7 @@ production-grade system rather than a one-off notebook.
 | Calibrated intervals (conformal) | ✅ Checked on real data | Within 1.5 points of the 80%/90% targets over a year; low on wind in November 2026 |
 | Model tests | 🟨 Local only | `tests/` (pytest) pass locally; CI on this branch only runs `ruff`. The CI test job is in Eliseo's PR #19 |
 | Monitoring design | 🟨 Draft | `docs/monitoring-design.md` for Eliseo to review/own; branch `docs/monitoring-design` |
-| Dashboard prototype | ✅ Loads real data | `app/dashboard.py` (Streamlit): the three targets load without errors |
+| Dashboard | ✅ Done | `app/dashboard.py` + `app/charts.py` (Streamlit, Altair): overview, forecast, errors, uncertainty, generation mix; branch `feat/dashboard-v2` |
 | Project narrative | ✅ Drafted | "Why" section in README + `docs/project-story.md` |
 | Deployment | ⬜ Pending | Later milestone (Eliseo) |
 | Drift monitoring + retraining | ⬜ Pending | Later milestone (Eliseo) |
