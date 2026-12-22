@@ -7,8 +7,8 @@
 
 | Model | MAE (MW) | RMSE (MW) | nMAE (%) |
 |---|---:|---:|---:|
+| gbm | 373 | 504 | 1.34 |
 | entsoe | 382 | 522 | 1.37 |
-| gbm | 396 | 531 | 1.42 |
 | naive_168h | 1423 | 2097 | 5.10 |
 | naive_24h | 1910 | 2812 | 6.84 |
 
@@ -16,5 +16,5 @@
 
 | Interval | Target coverage (%) | Achieved coverage (%) | Mean width (MW) |
 |---|---:|---:|---:|
-| 80% interval | 80 | 79.7 | 1293 |
-| 90% interval | 90 | 89.0 | 1693 |
+| 80% interval | 80 | 79.7 | 1215 |
+| 90% interval | 90 | 89.2 | 1591 |

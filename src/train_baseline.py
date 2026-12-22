@@ -15,7 +15,7 @@ The model does not start from scratch: it learns to *correct* ENTSO-E's official
 forecast (forecast post-processing). It is trained on the residual
 actual - official forecast, using recent forecast errors, recent history, the
 calendar and other day-ahead forecasts, and its prediction is
-official forecast + predicted residual. Beating the benchmark then means the
+official forecast + predicted residual (half of it for demand). Beating the benchmark then means the
 correction adds real information. A day without an official forecast is not predicted.
 
 Forecasting setup ("day-ahead"):
@@ -82,24 +82,30 @@ INTERVAL_LEVELS = (0.8, 0.9)   # nominal coverage of the conformal intervals
 
 # column: silver column to forecast; benchmark: ENTSO-E's forecast of it;
 # exog: day-ahead forecasts used as features; nonneg: clip predictions at 0.
+# correction: share of the predicted residual that is applied. ENTSO-E's demand forecast
+# is already very good, so half a correction beats a full one there (validation year,
+# MAE: ENTSO-E 392, full 394, half 375 MW).
 TARGETS = {
     "demand": {
         "column": "demand",
         "benchmark": "fcst_load",
         "exog": ["fcst_solar", "fcst_wind_onshore", "temp_fcst"],
         "nonneg": False,
+        "correction": 0.5,
     },
     "solar": {
         "column": "gen_solar",
         "benchmark": "fcst_solar",
         "exog": ["fcst_solar", "fcst_wind_onshore"],
         "nonneg": True,
+        "correction": 1.0,
     },
     "wind": {
         "column": "gen_wind_onshore",
         "benchmark": "fcst_wind_onshore",
         "exog": ["fcst_wind_onshore", "fcst_solar"],
         "nonneg": True,
+        "correction": 1.0,
     },
 }
 
@@ -200,6 +206,7 @@ def walk_forward(
 
     y = df[spec["column"]]
     residual = y - base
+    correction = spec["correction"] if spec["benchmark"] in df else 1.0
     preds = []
     for i, day in enumerate(days[-n_days:]):
         train = (df.index.date < day) & residual.notna().to_numpy()
@@ -207,7 +214,7 @@ def walk_forward(
         if i % refit_every == 0:
             model = HistGradientBoostingRegressor(**GBM_PARAMS)
             model.fit(feats[train], residual[train])
-        pred = base[test].to_numpy() + model.predict(feats[test])
+        pred = base[test].to_numpy() + correction * model.predict(feats[test])
         if spec["nonneg"]:
             pred = np.clip(pred, 0, None)
         preds.append(pd.Series(pred, index=df.index[test]))
