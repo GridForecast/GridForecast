@@ -10,22 +10,31 @@ layer following a medallion architecture:
   - Actual total load              -> type "load"
   - Generation by technology type  -> type "generation"
   - Wind and solar forecast        -> type "wind_solar_forecast"
+  - Day-ahead total load forecast  -> type "load_forecast"
+    (ENTSO-E's official demand forecast: the baseline our model must beat)
 
 This layer stores the raw data as it arrives from the source; cleaning and
 modeling happen later on downstream layers.
 
 Usage:
-    python src/ingest.py
+    python src/ingest.py                                  # last 7 days
+    python src/ingest.py --start 2024-01-01 --end 2026-12-01   # historical backfill
+
+entsoe-py splits long requests into monthly calls on its own, so a backfill
+of a couple of years works in one run (it just takes a few minutes).
 
 Requires:
     - A .env file at the project root with ENTSOE_API_TOKEN=<your_token>
     - The dependencies in requirements.txt installed
 """
 
+import argparse
 import os
+import time
 from pathlib import Path
 
 import pandas as pd
+import requests
 from dotenv import find_dotenv, load_dotenv
 from entsoe import EntsoePandasClient
 
@@ -34,6 +43,8 @@ COUNTRY_CODE = "ES"           # Spain
 TIMEZONE = "Europe/Madrid"    # timezone of the Spanish electricity market
 DAYS_BACK = 7                 # how many days back to download
 RAW_DIR = Path("data/raw")    # raw (bronze) layer of the medallion architecture
+TIMEOUT_S = 120               # the API can take 20+ s per month; without a timeout it can hang
+ATTEMPTS = 3                  # tries per feed on network errors
 
 
 def get_client() -> EntsoePandasClient:
@@ -45,14 +56,30 @@ def get_client() -> EntsoePandasClient:
             "ERROR: ENTSOE_API_TOKEN not found. "
             "Copy .env.example to .env and paste your token."
         )
-    return EntsoePandasClient(api_key=token)
+    return EntsoePandasClient(api_key=token, retry_count=5, timeout=TIMEOUT_S)
 
 
-def date_range():
-    """Return (start, end) for the last DAYS_BACK days, timezone-aware."""
-    end = pd.Timestamp.now(tz=TIMEZONE)
-    start = end - pd.Timedelta(days=DAYS_BACK)
-    return start, end
+def date_range(start: str | None = None, end: str | None = None):
+    """Return a timezone-aware (start, end) window.
+
+    With no arguments: the last DAYS_BACK days up to now. Dates given as
+    YYYY-MM-DD are read as local midnight in TIMEZONE; `end` is exclusive.
+    """
+    end_ts = pd.Timestamp(end, tz=TIMEZONE) if end else pd.Timestamp.now(tz=TIMEZONE)
+    if start:
+        start_ts = pd.Timestamp(start, tz=TIMEZONE)
+    else:
+        start_ts = end_ts - pd.Timedelta(days=DAYS_BACK)
+    if start_ts >= end_ts:
+        raise SystemExit(f"ERROR: start ({start_ts}) must be before end ({end_ts}).")
+    return start_ts, end_ts
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Download ENTSO-E data into the raw layer.")
+    parser.add_argument("--start", help="First day to download, YYYY-MM-DD (default: 7 days ago)")
+    parser.add_argument("--end", help="Day after the last one, YYYY-MM-DD (default: now)")
+    return parser.parse_args()
 
 
 def save(df: pd.DataFrame, data_type: str, start, end) -> Path:
@@ -103,9 +130,43 @@ def fetch_wind_solar_forecast(client, start, end):
     )
 
 
+def fetch_load_forecast(client, start, end):
+    """ENTSO-E's day-ahead total load forecast (the official benchmark)."""
+    data = client.query_load_forecast(COUNTRY_CODE, start=start, end=end)
+    if isinstance(data, pd.Series):
+        data = data.to_frame(name="Forecasted Load")
+    return data
+
+
+def is_temporary(error: Exception) -> bool:
+    """Timeouts, rate limiting (429) and server errors (5xx) are worth retrying."""
+    if isinstance(error, requests.HTTPError) and error.response is not None:
+        return error.response.status_code == 429 or error.response.status_code >= 500
+    return isinstance(error, requests.Timeout)
+
+
+def describe(error: Exception) -> str:
+    """Error type and HTTP status only: the full message can contain the API token."""
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    return type(error).__name__ + (f" {status}" if status else "")
+
+
+def fetch_with_retry(fn, client, start, end) -> pd.DataFrame:
+    """Call a fetch function, retrying temporary errors (entsoe-py only retries lost connections)."""
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            return fn(client, start, end)
+        except requests.RequestException as e:
+            if attempt == ATTEMPTS or not is_temporary(e):
+                raise
+            print(f"  {describe(e)}, retrying ({attempt}/{ATTEMPTS - 1}) ...", flush=True)
+            time.sleep(10 * attempt)
+
+
 def main() -> None:
+    args = parse_args()
     client = get_client()
-    start, end = date_range()
+    start, end = date_range(args.start, args.end)
     print(f"Country: {COUNTRY_CODE} | Window: {start.date()} -> {end.date()}\n")
 
     # (label, function, data type for the output path)
@@ -113,19 +174,25 @@ def main() -> None:
         ("load", fetch_load, "load"),
         ("generation by technology", fetch_generation, "generation"),
         ("wind/solar forecast", fetch_wind_solar_forecast, "wind_solar_forecast"),
+        ("day-ahead load forecast", fetch_load_forecast, "load_forecast"),
     ]
 
+    failed = []
     for label, fn, data_type in jobs:
         print(f"Downloading {label} ...")
         try:
-            df = fn(client, start, end)
+            df = fetch_with_retry(fn, client, start, end)
             path = save(df, data_type, start, end)
             rel = path.relative_to(RAW_DIR.parent)
             print(f"  OK  {len(df)} rows, {df.shape[1]} column(s)  ->  {rel}")
         except Exception as e:  # noqa: BLE001
             # Intentionally catch failures per job so other downloads can continue.
-            print(f"  ERROR downloading {label}: {e}")
+            print(f"  ERROR downloading {label}: {describe(e)}")
+            failed.append(label)
 
+    if failed:
+        # Non-zero exit, so run_pipeline.py stops instead of training on incomplete data.
+        raise SystemExit(f"Ingestion incomplete, failed: {', '.join(failed)}")
     print("\nIngestion complete.")
 
 
