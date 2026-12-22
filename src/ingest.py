@@ -30,9 +30,11 @@ Requires:
 
 import argparse
 import os
+import time
 from pathlib import Path
 
 import pandas as pd
+import requests
 from dotenv import find_dotenv, load_dotenv
 from entsoe import EntsoePandasClient
 
@@ -41,6 +43,8 @@ COUNTRY_CODE = "ES"           # Spain
 TIMEZONE = "Europe/Madrid"    # timezone of the Spanish electricity market
 DAYS_BACK = 7                 # how many days back to download
 RAW_DIR = Path("data/raw")    # raw (bronze) layer of the medallion architecture
+TIMEOUT_S = 120               # the API can take 20+ s per month; without a timeout it can hang
+ATTEMPTS = 3                  # tries per feed on network errors
 
 
 def get_client() -> EntsoePandasClient:
@@ -52,7 +56,7 @@ def get_client() -> EntsoePandasClient:
             "ERROR: ENTSOE_API_TOKEN not found. "
             "Copy .env.example to .env and paste your token."
         )
-    return EntsoePandasClient(api_key=token)
+    return EntsoePandasClient(api_key=token, retry_count=5, timeout=TIMEOUT_S)
 
 
 def date_range(start: str | None = None, end: str | None = None):
@@ -134,6 +138,18 @@ def fetch_load_forecast(client, start, end):
     return data
 
 
+def fetch_with_retry(fn, client, start, end) -> pd.DataFrame:
+    """Call a fetch function, retrying read timeouts (entsoe-py only retries lost connections)."""
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            return fn(client, start, end)
+        except requests.Timeout:
+            if attempt == ATTEMPTS:
+                raise
+            print(f"  timeout, retrying ({attempt}/{ATTEMPTS - 1}) ...", flush=True)
+            time.sleep(10 * attempt)
+
+
 def main() -> None:
     args = parse_args()
     client = get_client()
@@ -148,17 +164,23 @@ def main() -> None:
         ("day-ahead load forecast", fetch_load_forecast, "load_forecast"),
     ]
 
+    failed = []
     for label, fn, data_type in jobs:
         print(f"Downloading {label} ...")
         try:
-            df = fn(client, start, end)
+            df = fetch_with_retry(fn, client, start, end)
             path = save(df, data_type, start, end)
             rel = path.relative_to(RAW_DIR.parent)
             print(f"  OK  {len(df)} rows, {df.shape[1]} column(s)  ->  {rel}")
         except Exception as e:  # noqa: BLE001
             # Intentionally catch failures per job so other downloads can continue.
-            print(f"  ERROR downloading {label}: {e}")
+            # Only the error type is printed: the message can contain the URL with the API token.
+            print(f"  ERROR downloading {label}: {type(e).__name__}")
+            failed.append(label)
 
+    if failed:
+        # Non-zero exit, so run_pipeline.py stops instead of training on incomplete data.
+        raise SystemExit(f"Ingestion incomplete, failed: {', '.join(failed)}")
     print("\nIngestion complete.")
 
 

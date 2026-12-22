@@ -27,6 +27,8 @@ from pathlib import Path
 
 import pandas as pd
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util import Retry
 
 API_URL = "https://previous-runs-api.open-meteo.com/v1/forecast"
 VARIABLE = "temperature_2m_previous_day1"
@@ -47,7 +49,21 @@ CITIES = {
 }
 
 
-def fetch_chunk(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+def make_session() -> requests.Session:
+    """HTTP session that retries dropped connections, rate limits and server errors.
+
+    A multi-year download makes a dozen requests; without retries a single
+    network hiccup would throw away the whole run.
+    """
+    retry = Retry(total=6, backoff_factor=2, status_forcelist=(429, 500, 502, 503, 504))
+    session = requests.Session()
+    session.mount("https://", HTTPAdapter(max_retries=retry))
+    return session
+
+
+def fetch_chunk(
+    session: requests.Session, start: pd.Timestamp, end: pd.Timestamp
+) -> pd.DataFrame:
     """Hourly day-ahead temperature forecast for every city, for [start, end]."""
     params = {
         "latitude": ",".join(str(lat) for lat, _, _ in CITIES.values()),
@@ -57,7 +73,7 @@ def fetch_chunk(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
         "end_date": end.strftime("%Y-%m-%d"),
         "timezone": TIMEZONE,
     }
-    response = requests.get(API_URL, params=params, timeout=60)
+    response = session.get(API_URL, params=params, timeout=(10, 60))
     response.raise_for_status()
     return parse_response(response.json())
 
@@ -101,13 +117,14 @@ def main() -> None:
     end, start = end.tz_localize(None), start.tz_localize(None)
 
     # One request per quarter keeps each response small and retries cheap.
+    session = make_session()
     chunks = []
     for chunk_start in pd.date_range(start, end, freq="QS").union([start]):
         chunk_end = min(chunk_start + pd.offsets.QuarterEnd(0), end)
         if chunk_start > chunk_end:
             continue
         print(f"Downloading {chunk_start.date()} -> {chunk_end.date()} ...")
-        chunks.append(fetch_chunk(chunk_start, chunk_end))
+        chunks.append(fetch_chunk(session, chunk_start, chunk_end))
 
     df = pd.concat(chunks)
     df = df[~df.index.duplicated(keep="last")].sort_index()
