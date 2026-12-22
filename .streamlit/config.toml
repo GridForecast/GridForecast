@@ -1,0 +1,11 @@
+# Look of the dashboard (app/dashboard.py). The wide layout is set in the app itself.
+[theme]
+base = "light"
+primaryColor = "#257de0"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f6f7f9"
+textColor = "#191919"
+font = "sans serif"
+
+[client]
+toolbarMode = "viewer"  # hide developer buttons such as Deploy
