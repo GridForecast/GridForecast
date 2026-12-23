@@ -6,7 +6,7 @@
 > shipped, a decision made, a convention learned). It complements — it does not replace —
 > `CHARTER.md` (the fixed vision and rules).
 
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-23
 
 ---
 
@@ -43,7 +43,7 @@ production-grade system rather than a one-off notebook.
 | Calibrated intervals (conformal) | ✅ Checked on real data | Within 1.5 points of the 80%/90% targets over a year; low on wind in November 2026 |
 | Model tests | 🟨 Local only | `tests/` (pytest) pass locally; CI on this branch only runs `ruff`. The CI test job is in Eliseo's PR #19 |
 | Monitoring design | 🟨 Draft | `docs/monitoring-design.md` for Eliseo to review/own; branch `docs/monitoring-design` |
-| Dashboard | ✅ Done | `app/dashboard.py` + `app/charts.py` (Streamlit, Altair): overview, forecast, errors, uncertainty, generation mix; branch `feat/dashboard-v2` |
+| Dashboard | ✅ Done | `app/dashboard.py` + `app/charts.py` (Streamlit, Altair): overview, forecast, errors, uncertainty, generation mix; merged in PR #21 |
 | Project narrative | ✅ Drafted | "Why" section in README + `docs/project-story.md` |
 | Deployment | ⬜ Pending | Later milestone (Eliseo) |
 | Drift monitoring + retraining | ⬜ Pending | Later milestone (Eliseo) |
@@ -131,8 +131,7 @@ GridForecast/
 - **`data/` is gitignored** — raw and silver Parquet files never get committed.
 - **CI:** GitHub Actions runs `python -m ruff check .` on every push/PR to `main`. Keep it
   green.
-- **Work split:** Claude commits from the Linux VM on Jalil's machine; **Jalil pushes and
-  opens PRs from his own PowerShell** (GitHub credentials live there).
+- **Commits, pushes and PRs** are made from Jalil's machine (GitHub credentials live there).
 - **nbstripout filter breaks git in the VM.** The repo has an `nbstripout` filter on
   `*.ipynb`; in the Linux VM it points at a Windows Python path that doesn't resolve, so any
   `git checkout` / `reset` / `switch` that touches a notebook fails. Always run git in the
@@ -168,23 +167,22 @@ GridForecast/
 Reproduce with `python src/run_pipeline.py --start 2024-01-01 --end 2026-12-01` (last 28 days)
 and `python src/train_baseline.py --target all --test-days 365 --refit-every 30 --tag year`.
 
-All the model work is in one pull request (`feat/weather` into `main`, PR #20).
-`docs/monitoring-design` is a separate branch, to merge into PR #19.
+The model work (PR #20) and the dashboard (PR #21) were merged on 2026-12-22.
+The monitoring design is in PR #19, still open.
 
 **Next steps, in order:**
-1. Review and merge PR #19 and PR #20.
+1. Merge PR #19 (approved).
 2. Find out why ENTSO-E's wind and solar forecasts are biased in some months (curtailment?).
 3. `src/monitor.py` (data checks + daily scoring), per the monitoring design.
 4. Intervals that adapt faster when the error level changes (wind, November).
 
 **Proposed tasks for the team (2026-12-15):**
 - **Eliseo:** review the baseline and CI PRs (leakage, validation); close PR #17 and delete
-  `prueba-github-actions` + `feat/silver-layer`. The CI tests and the monitoring design
-  were drafted by Claude on 2026-12-15: Eliseo reviews, decides the open questions in
+  `prueba-github-actions` + `feat/silver-layer`. For the CI tests and the
+  monitoring design (PR #19): Eliseo reviews, decides the open questions in
   `docs/monitoring-design.md`, and owns building `src/monitor.py` + the daily cron job.
-- **David:** ~~Streamlit prototype + *why* write-up~~ drafted by Claude on 2026-12-15
-  (branch `feat/dashboard`, stacked on `feat/baseline-model`). David: review that PR, run
-  the dashboard on real data, polish the wording, and own it from here.
+- **David:** ~~Streamlit prototype + *why* write-up~~ merged in PR #21. David: run the
+  dashboard on real data, polish the wording, and own it from here.
 
 Minor housekeeping still open: delete the stale remote branches `feat/silver-layer` and
 `prueba-github-actions` (and close PR #17).
