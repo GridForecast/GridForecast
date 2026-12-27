@@ -237,12 +237,15 @@ def conformal_quantile(abs_errors: np.ndarray, level: float) -> float:
     n = len(abs_errors)
     if n == 0:
         return np.nan
+    if level <= 0:  # adaptive conformal can ask for "no interval at all"
+        return 0.0
     k = min(n, int(np.ceil((n + 1) * level)))
     return float(np.sort(abs_errors)[k - 1])
 
 
 def add_conformal_intervals(
-    results: pd.DataFrame, calib_days: int, by_hour: bool = True, nonneg: bool = False
+    results: pd.DataFrame, calib_days: int, by_hour: bool = True, nonneg: bool = False,
+    aci_gamma: float = 0.0,
 ) -> pd.DataFrame:
     """Add gbm_lo{XX}/gbm_hi{XX} columns, calibrated on the preceding calib_days days.
 
@@ -250,6 +253,14 @@ def add_conformal_intervals(
     calibrated only on errors made at that hour (Mondrian conformal). Only days
     with a full calibration window get intervals; the earlier (calibration-only)
     days are dropped from the returned frame.
+
+    aci_gamma > 0 turns on adaptive conformal inference (Gibbs & Candes, 2021). Each
+    (level, hour) keeps its own miss-rate target alpha_t. It starts at the nominal
+    1 - level and is updated once a day, when the day's actual values are known:
+        alpha_{D+1} = alpha_D + gamma * (alpha - share of day D's points missed)
+    The half-width for day D+1 is the (1 - alpha_{D+1}) conformal quantile, so the
+    long-run coverage stays on target even when the error level drifts. The interval
+    of day D only uses misses up to D-1.
     """
     dates = pd.Series(results.index.date, index=results.index)
     groups = (
@@ -263,6 +274,7 @@ def add_conformal_intervals(
         out[f"gbm_lo{level * 100:.0f}"] = np.nan
         out[f"gbm_hi{level * 100:.0f}"] = np.nan
 
+    alpha_t = {(level, g): 1 - level for level in INTERVAL_LEVELS for g in groups.unique()}
     for i, day in enumerate(days[calib_days:], start=calib_days):
         in_calib = dates.isin(days[i - calib_days:i])
         today = dates == day
@@ -271,24 +283,42 @@ def add_conformal_intervals(
             rows = (today & (groups == group)).to_numpy()
             errors = abs_err[calib].dropna().to_numpy()
             for level in INTERVAL_LEVELS:
-                q = conformal_quantile(errors, level)
+                a = alpha_t[(level, group)]
+                q = conformal_quantile(errors, float(np.clip(1 - a, 0.0, 1.0)))
                 tag = f"{level * 100:.0f}"
                 lo = out.loc[rows, "gbm"] - q
                 out.loc[rows, f"gbm_lo{tag}"] = lo.clip(lower=0) if nonneg else lo
                 out.loc[rows, f"gbm_hi{tag}"] = out.loc[rows, "gbm"] + q
+                if aci_gamma > 0:
+                    # Update with today's outcome; it is used from tomorrow on.
+                    y = out.loc[rows, "actual"]
+                    inside = y.between(out.loc[rows, f"gbm_lo{tag}"], out.loc[rows, f"gbm_hi{tag}"])
+                    if y.notna().any():
+                        missed = float((~inside[y.notna()]).mean())
+                        alpha_t[(level, group)] = a + aci_gamma * ((1 - level) - missed)
     return out[dates.isin(days[calib_days:]).to_numpy()]
 
 
-def interval_metrics(results: pd.DataFrame) -> pd.DataFrame:
-    """Achieved coverage and mean width of each conformal interval."""
+def interval_metrics(results: pd.DataFrame, window_days: int = 28) -> pd.DataFrame:
+    """Achieved coverage (overall and in the worst window) and mean width of each interval.
+
+    A long-run average can hide a month in which the interval broke its promise (as wind
+    did in November 2026), so the worst window_days-day coverage is reported too. It is
+    NaN when there are fewer scored days than that.
+    """
     rows = {}
     for level in INTERVAL_LEVELS:
         tag = f"{level * 100:.0f}"
         valid = results.dropna(subset=["actual", f"gbm_lo{tag}", f"gbm_hi{tag}"])
         lo, hi, y = valid[f"gbm_lo{tag}"], valid[f"gbm_hi{tag}"], valid["actual"]
+        inside = (y >= lo) & (y <= hi)
+        daily = inside.groupby(valid.index.date).agg(["sum", "count"])
+        rolling = daily.rolling(window_days).sum()
+        worst = (rolling["sum"] / rolling["count"]).min() * 100
         rows[f"{tag}% interval"] = {
             "Target coverage (%)": level * 100,
-            "Achieved coverage (%)": ((y >= lo) & (y <= hi)).mean() * 100,
+            "Achieved coverage (%)": inside.mean() * 100,
+            f"Worst {window_days}-day coverage (%)": worst,
             "Mean width (MW)": (hi - lo).mean(),
         }
     return pd.DataFrame(rows).T
@@ -319,14 +349,21 @@ def metrics(results: pd.DataFrame) -> pd.DataFrame:
 def write_report(
     target: str, table: pd.DataFrame, intervals: pd.DataFrame, results: pd.DataFrame,
     test_days: int, calib_days: int, refit_every: int = 1, tag: str = "",
+    aci_gamma: float = 0.0,
 ) -> Path:
     path = REPORTS_DIR / f"{target}_metrics{tag and '_' + tag}.md"
     refit = "before each test day" if refit_every == 1 else f"every {refit_every} days"
     options = f"--target {target} --test-days {test_days} --calib-days {calib_days}"
     if refit_every != 1:
         options += f" --refit-every {refit_every}"
+    if aci_gamma:
+        options += f" --aci-gamma {aci_gamma}"
     if tag:
         options += f" --tag {tag}"
+
+    def worst_text(value: float) -> str:
+        return "n/a" if np.isnan(value) else f"{value:.1f}"  # fewer than 28 scored days
+
     path.parent.mkdir(parents=True, exist_ok=True)
     start, end = results.index.min(), results.index.max()
     lines = [
@@ -340,6 +377,7 @@ def write_report(
         (
             "- Intervals: split conformal per hour of day, calibrated on the previous "
             f"{calib_days} days"
+            + (f"; adaptive (ACI, gamma = {aci_gamma})" if aci_gamma else "")
         ),
         f"- Generated by `python src/train_baseline.py {options}`",
         "",
@@ -352,11 +390,14 @@ def write_report(
         "",
         "## Prediction intervals (gbm)",
         "",
-        "| Interval | Target coverage (%) | Achieved coverage (%) | Mean width (MW) |",
-        "|---|---:|---:|---:|",
+        (
+            "| Interval | Target coverage (%) | Achieved coverage (%) "
+            "| Worst 28-day coverage (%) | Mean width (MW) |"
+        ),
+        "|---|---:|---:|---:|---:|",
         *(
             f"| {name} | {r['Target coverage (%)']:.0f} | {r['Achieved coverage (%)']:.1f} "
-            f"| {r['Mean width (MW)']:.0f} |"
+            f"| {worst_text(r['Worst 28-day coverage (%)'])} | {r['Mean width (MW)']:.0f} |"
             for name, r in intervals.iterrows()
         ),
         "",
@@ -367,7 +408,7 @@ def write_report(
 
 def run(
     df: pd.DataFrame, target: str, test_days: int, calib_days: int,
-    refit_every: int = 1, tag: str = "",
+    refit_every: int = 1, tag: str = "", aci_gamma: float = 0.0,
 ) -> None:
     """Train, score and save one target."""
     spec = TARGETS[target]
@@ -377,7 +418,8 @@ def run(
     results = walk_forward(
         df, build_features(df, target), test_days + calib_days, target, refit_every
     )
-    results = add_conformal_intervals(results, calib_days, nonneg=spec["nonneg"])
+    results = add_conformal_intervals(results, calib_days, nonneg=spec["nonneg"],
+                                      aci_gamma=aci_gamma)
     table = metrics(results)
     intervals = interval_metrics(results)
 
@@ -388,7 +430,8 @@ def run(
     print(intervals.round(1).to_string())
 
     report = write_report(
-        target, table, intervals, results, test_days, calib_days, refit_every, tag
+        target, table, intervals, results, test_days, calib_days, refit_every, tag,
+        aci_gamma,
     )
     predictions = GOLD_DIR / f"{target}_predictions{tag and '_' + tag}.parquet"
     predictions.parent.mkdir(parents=True, exist_ok=True)
@@ -407,12 +450,15 @@ def main() -> None:
                         help="days between refits (default: 1, retrain daily)")
     parser.add_argument("--tag", default="",
                         help="suffix for the output files, so the default ones are kept")
+    parser.add_argument("--aci-gamma", type=float, default=0.0,
+                        help="adaptive conformal step size; 0 keeps the static intervals")
     args = parser.parse_args()
 
     df = load_silver()
     targets = list(TARGETS) if args.target == "all" else [args.target]
     for target in targets:
-        run(df, target, args.test_days, args.calib_days, args.refit_every, args.tag)
+        run(df, target, args.test_days, args.calib_days, args.refit_every, args.tag,
+            args.aci_gamma)
 
 
 if __name__ == "__main__":

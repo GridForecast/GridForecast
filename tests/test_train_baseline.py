@@ -114,3 +114,42 @@ def test_generation_intervals_are_non_negative_and_vary_by_hour(silver):
     width = with_intervals["gbm_hi90"] - with_intervals["gbm_lo90"]
     by_hour = width.groupby(with_intervals.index.hour).mean()
     assert by_hour.loc[2] < by_hour.loc[13]
+
+
+def _shifting_errors(days: int = 90) -> pd.DataFrame:
+    """Constant forecast whose errors become 2.5 times larger after day 45."""
+    idx = pd.date_range("2026-01-01", periods=days * 96, freq="15min", tz="Europe/Madrid")
+    day = np.arange(len(idx)) // 96
+    noise = np.random.default_rng(0).normal(0, np.where(day < 45, 100, 250))
+    return pd.DataFrame({"actual": 1000 + noise, "gbm": 1000.0}, index=idx)
+
+
+def test_conformal_quantile_level_zero_means_no_interval():
+    assert conformal_quantile(np.arange(1, 10, dtype=float), 0.0) == 0
+
+
+def test_adaptive_intervals_recover_coverage_after_a_regime_change():
+    results = _shifting_errors()
+    static = interval_metrics(add_conformal_intervals(results, 28)).loc["90% interval"]
+    adaptive = interval_metrics(
+        add_conformal_intervals(results, 28, aci_gamma=0.05)
+    ).loc["90% interval"]
+
+    worst = "Worst 28-day coverage (%)"
+    assert adaptive[worst] > static[worst] + 3
+    assert abs(adaptive["Achieved coverage (%)"] - 90) < 2
+
+
+def test_adaptive_intervals_do_not_use_the_day_they_cover():
+    results = _shifting_errors(40)
+    last = _last_day_mask(results)
+    tampered = results.copy()
+    tampered.loc[last, "actual"] += 5000
+
+    bounds = ["gbm_lo90", "gbm_hi90"]
+    original = add_conformal_intervals(results, 28, aci_gamma=0.05)
+    changed = add_conformal_intervals(tampered, 28, aci_gamma=0.05)
+    pd.testing.assert_frame_equal(
+        original.loc[_last_day_mask(original), bounds],
+        changed.loc[_last_day_mask(changed), bounds],
+    )
