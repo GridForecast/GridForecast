@@ -14,7 +14,7 @@
 
 ## Prediction intervals (gbm)
 
-| Interval | Target coverage (%) | Achieved coverage (%) | Mean width (MW) |
-|---|---:|---:|---:|
-| 80% interval | 80 | 79.7 | 1215 |
-| 90% interval | 90 | 89.2 | 1591 |
+| Interval | Target coverage (%) | Achieved coverage (%) | Worst 28-day coverage (%) | Mean width (MW) |
+|---|---:|---:|---:|---:|
+| 80% interval | 80 | 79.7 | 70.0 | 1215 |
+| 90% interval | 90 | 89.2 | 80.7 | 1591 |
