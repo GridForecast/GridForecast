@@ -81,6 +81,14 @@ This is what an interviewer should ask about, so we say it first.
   average. Wind and solar plants being told to produce less (curtailment) could explain it, but we have not checked.
 - **The wind intervals were too narrow in November.** The 90% interval contained the real value
   84.3% of the time. Over the whole year it was 88.7%.
+- **A good yearly average hides bad months.** In the worst 28 days of the year, the 90% interval
+  contained the real value 80.7% of the time for demand, 75.2% for solar and 79.2% for wind.
+- **Intervals that adjust themselves did not clearly fix it.** We built adaptive conformal
+  inference: if today's values fall outside the range too often, tomorrow's range gets wider; if
+  they almost never do, it gets narrower. We chose its speed on data before September 2026 and
+  tested it once on September to November. In the worst 28 days, the wind 90% interval went from
+  containing 81.5% of the real values to 83.9%, but solar went from 87.3% to 86.0%. That is not
+  a consistent improvement, so it stays available as an option and is off by default.
 
 ## A look at the dashboard
 
@@ -92,7 +100,7 @@ This is what an interviewer should ask about, so we say it first.
 
 ## What comes next
 
-Drift monitoring, the test suite in CI, intervals that adapt faster when conditions change, and
+Drift monitoring, the test suite in CI, better wind intervals when conditions change, and
 deployment.
 
 ## Team
