@@ -1,21 +1,34 @@
 """Tests for the daily monitoring checks using synthetic predictions."""
 
+import sys
+
 import numpy as np
 import pandas as pd
+import pytest
 
-from monitor import check_coverage, check_data_arrival, check_error, monitor_target
+import monitor
+from monitor import (
+    TARGETS,
+    check_coverage,
+    check_data_arrival,
+    check_error,
+    monitor_target,
+    red_alerts,
+    save_mae_history,
+)
+
+# Half-widths for sigma = 200 Gaussian noise: z_0.90 * 200 ~= 256, z_0.95 * 200 ~= 329.
+HALF80, HALF90 = 260.0, 335.0
 
 
-def _predictions(days: int = 30, target: str = "demand", bad_coverage: bool = False) -> pd.DataFrame:
+def _predictions(days: int = 30, bad_coverage: bool = False) -> pd.DataFrame:
     """Build synthetic walk-forward predictions with 80% and 90% intervals."""
     idx = pd.date_range("2026-01-01", periods=days * 96, freq="15min", tz="Europe/Madrid")
     rng = np.random.default_rng(7)
     actual = 27_000 + rng.normal(0, 500, len(idx))
     gbm = actual + rng.normal(0, 200, len(idx))
     entsoe = actual + rng.normal(0, 220, len(idx))
-    half80, half90 = 400.0, 650.0
-    if bad_coverage:
-        half80, half90 = 50.0, 100.0
+    half80, half90 = (50.0, 100.0) if bad_coverage else (HALF80, HALF90)
     return pd.DataFrame(
         {
             "actual": actual,
@@ -33,7 +46,8 @@ def _predictions(days: int = 30, target: str = "demand", bad_coverage: bool = Fa
 def test_data_arrival_alert_on_stale_silver():
     idx = pd.date_range("2026-01-01", periods=96, freq="15min", tz="Europe/Madrid")
     silver = pd.DataFrame({"demand": np.full(len(idx), 27_000.0)}, index=idx)
-    now = pd.Timestamp("2026-01-03", tz="Europe/Madrid")
+    # 2026-01-01 23:45 -> 2026-01-03 12:00 is 36.25 h (> 26 h threshold).
+    now = pd.Timestamp("2026-01-03 12:00", tz="Europe/Madrid")
     assert check_data_arrival(silver, now)
     assert not check_data_arrival(silver, idx[-1] + pd.Timedelta(hours=1))
     assert check_data_arrival(None, now)
@@ -58,6 +72,35 @@ def test_error_check_flags_seven_days_worse_than_entsoe():
     assert any("7 consecutive days" in a for a in alerts)
 
 
+def test_error_check_uses_persisted_90_day_median():
+    """A 14-day window still compares against 90 days of persisted daily MAE."""
+    results = _predictions(days=14)
+    dates = pd.Series(results.index.date, index=results.index)
+    last_2 = set(sorted(set(dates))[-2:])
+    results.loc[dates.isin(last_2), "gbm"] = (
+        results.loc[dates.isin(last_2), "actual"] + 400
+    )
+    # Historical median of ~160 MW makes today's ~400 MW daily MAE > 25% above it,
+    # while the 14-day rolling mean alone would stay below the threshold.
+    history = pd.Series(
+        160.0,
+        index=pd.date_range("2025-10-01", periods=90, freq="D"),
+    )
+    _, alerts = check_error(results, window_days=14, median_history=history)
+    assert any("90-day median" in a for a in alerts)
+
+
+def test_save_mae_history_appends_and_keeps_last_90_days(tmp_path):
+    path = tmp_path / "daily_mae.parquet"
+    ours = pd.Series(
+        150.0, index=pd.date_range("2026-01-01", periods=100, freq="D")
+    )
+    history = save_mae_history("demand", ours, path)
+    assert len(history) == 90
+    assert path.exists()
+    assert len(save_mae_history("demand", ours.iloc[-5:], path)) == 90
+
+
 def test_coverage_check_flags_undercoverage():
     good, alerts_ok = check_coverage(_predictions(), "demand")
     assert not alerts_ok
@@ -71,13 +114,30 @@ def test_coverage_check_flags_undercoverage():
 
 
 def test_wind_gets_an_extra_watch_near_the_lower_bound():
-    results = _predictions(target="wind")
-    results["gbm_lo80"] = results["gbm"] - 120
-    results["gbm_hi80"] = results["gbm"] + 120
-    results["gbm_lo90"] = results["gbm"] - 200
-    results["gbm_hi90"] = results["gbm"] + 200
+    results = _predictions()
+    # ~76% / ~86% coverage: inside the alarm bands but close to the lower bound.
+    results["gbm_lo80"] = results["gbm"] - 235
+    results["gbm_hi80"] = results["gbm"] + 235
+    results["gbm_lo90"] = results["gbm"] - 295
+    results["gbm_hi90"] = results["gbm"] + 295
     _, alerts = monitor_target("wind", results)
-    assert any("wind" in a for a in alerts)
+    assert not red_alerts(alerts)
+    assert any(a.startswith("WATCH") and "wind" in a for a in alerts)
+
+
+def test_solar_ignores_night_hours_in_coverage():
+    results = _predictions()
+    idx = results.index
+    night = (idx.hour < 7) | (idx.hour >= 20)
+    results.loc[night, "actual"] = 0.0
+    # Clipped lower bound at 0 would trivially cover all night quarters;
+    # making intervals tiny during the day must still trigger undercoverage.
+    results["gbm_lo80"] = results["gbm"] - 50
+    results["gbm_hi80"] = results["gbm"] + 50
+    results["gbm_lo90"] = results["gbm"] - 100
+    results["gbm_hi90"] = results["gbm"] + 100
+    _, alerts = check_coverage(results, "solar")
+    assert any("80% interval coverage" in a for a in alerts)
 
 
 def test_monitor_target_reports_hourly_and_daily_coverage():
@@ -85,3 +145,43 @@ def test_monitor_target_reports_hourly_and_daily_coverage():
     assert not alerts
     assert "hourly_coverage_min_90" in stats
     assert "daily_coverage_min_90" in stats
+
+
+def test_strict_only_fails_on_red_alerts(tmp_path, monkeypatch, capsys):
+    """WATCH notes must not fail the scheduled job; only RED alerts do."""
+    monkeypatch.setattr(monitor, "GOLD_DIR", tmp_path / "gold")
+    monkeypatch.setattr(monitor, "SILVER_DIR", tmp_path / "silver")
+    monkeypatch.setattr(monitor, "MONITORING_DIR", tmp_path / "monitoring")
+    monkeypatch.setattr(monitor, "MAE_HISTORY", tmp_path / "monitoring" / "daily_mae.parquet")
+
+    now = pd.Timestamp.now(tz="Europe/Madrid")
+    idx = pd.date_range(now - pd.Timedelta(hours=2), periods=96, freq="15min")
+    (tmp_path / "silver").mkdir()
+    pd.DataFrame({"demand": np.full(96, 27_000.0)}, index=idx).to_parquet(
+        tmp_path / "silver" / "es.parquet"
+    )
+    (tmp_path / "gold").mkdir()
+    for target in TARGETS:
+        _predictions().to_parquet(tmp_path / "gold" / f"{target}_predictions.parquet")
+
+    monkeypatch.setattr(
+        monitor,
+        "monitor_target",
+        lambda target, results, days, median_history=None: (
+            {}, [] if target != "wind" else ["WATCH: wind close to lower bound"]
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", ["monitor.py", "--strict"])
+    monitor.main()  # WATCH only: no SystemExit
+    assert "Report saved to" in capsys.readouterr().out
+    assert (tmp_path / "monitoring" / f"report_{now:%Y-%m-%d}.md").exists()
+
+    monkeypatch.setattr(
+        monitor,
+        "monitor_target",
+        lambda target, results, days, median_history=None: (
+            {}, [] if target != "wind" else ["RED: wind coverage below band"]
+        ),
+    )
+    with pytest.raises(SystemExit):
+        monitor.main()

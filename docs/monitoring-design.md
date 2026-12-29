@@ -106,6 +106,11 @@ Additional rules:
 This passes the charter's cost gate: no always-on resource. Azure Functions
 remain an option later if we need to run outside GitHub.
 
+**Cold start:** GitHub runners are ephemeral, so run the workflow manually once
+(`workflow_dispatch` with `backfill_start=2024-01-01`) to ingest enough history
+for the walk-forward windows. GitHub deletes caches unused for 7 days, so if the
+daily schedule is paused you must run that backfill again.
+
 ## 7. Open questions for review
 
 1. Can the daily job keep raw/silver history between runs? GitHub Actions

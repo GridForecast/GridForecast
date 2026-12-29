@@ -2,9 +2,14 @@ name: Daily monitoring
 
 on:
   schedule:
-    # 06:00 UTC every day (08:00 in Madrid, summer time)
+    # 06:00 UTC every day = 07:00 Madrid in winter, 08:00 in summer
     - cron: "0 6 * * *"
   workflow_dispatch:
+    inputs:
+      backfill_start:
+        description: "First day to backfill (YYYY-MM-DD); leave empty for an incremental run"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -17,6 +22,7 @@ jobs:
     env:
       # Configure ENTSOE_API_TOKEN in Settings -> Secrets and variables -> Actions.
       ENTSOE_API_TOKEN: ${{ secrets.ENTSOE_API_TOKEN }}
+      BACKFILL_START: ${{ inputs.backfill_start }}
 
     steps:
       - name: Descargar el repositorio
@@ -33,8 +39,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      # GitHub runners are ephemeral: restore the raw/silver/gold history from
-      # the most recent cache so walk-forward and 14-day windows have context.
+      # GitHub runners are ephemeral: restore the raw/silver/gold/history data
+      # from the most recent cache so walk-forward and 14-day windows have context.
+      # Cold start: launch this workflow manually once with backfill_start
+      # (e.g. 2024-01-01). GitHub deletes caches unused for 7 days, so after a
+      # pause in the schedule you must run that backfill again.
       - name: Restaurar historial de datos
         uses: actions/cache/restore@v4
         with:
@@ -45,13 +54,17 @@ jobs:
 
       - name: Actualizar datos y silver
         run: |
-          python src/ingest.py
+          if [ -n "$BACKFILL_START" ]; then
+            python src/ingest.py --start "$BACKFILL_START"
+          else
+            python src/ingest.py
+          fi
           python src/build_silver.py
 
       - name: Recalcular predicciones walk-forward
         run: python src/train_baseline.py --target all --test-days 14 --calib-days 28 --tag monitor
 
-      # --strict makes the job fail (and GitHub email the team) on a red alert.
+      # --strict makes the job fail (and GitHub email the team) on RED alerts only.
       - name: Ejecutar chequeos de monitoreo
         run: python src/monitor.py --tag monitor --strict
 
