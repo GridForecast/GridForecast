@@ -164,6 +164,8 @@ GridForecast/
 - The solar and wind gain comes from months when ENTSO-E's forecast is strongly biased (wind in February 2026: +2,133 MW on average). Curtailment is a plausible cause, not verified yet.
 - Interval coverage on wind is 5.7 to 6.6 points low in November, against about 1 point over the year.
 - Temperature helps when ENTSO-E's demand forecast is not an input (validation MAE 741 to 682), but adds almost nothing on top of it (375.8 to 374.7).
+- **Adaptive intervals (2026-12-27): built, off by default** (`--aci-gamma`, default 0). The step size 0.02 was picked on data before 2026-09-01 and then checked once on 2026-09-01 to 2026-11-30. Worst 28-day coverage of the 90% interval, static to adaptive: demand 85.3 to 86.1, solar 87.3 to 86.0, wind 81.5 to 83.9; mean width +3.5%, -3.6%, +6.6%. For the 80% interval: 74.6 to 74.4, 78.2 to 74.9, 69.2 to 69.7. The gain is not consistent, so the static intervals stay.
+- **Yearly coverage hides bad months.** In its worst 28 days of the year, the static 90% interval covered 80.7% (demand), 75.2% (solar) and 79.2% (wind).
 
 Reproduce with `python src/run_pipeline.py --start 2024-01-01 --end 2026-12-01` (last 28 days)
 and `python src/train_baseline.py --target all --test-days 365 --refit-every 30 --tag year`.
@@ -175,7 +177,7 @@ All the model work is in one pull request (`feat/weather` into `main`, PR #20).
 1. Review and merge PR #19 and PR #20.
 2. Find out why ENTSO-E's wind and solar forecasts are biased in some months (curtailment?).
 3. `src/monitor.py` (data checks + daily scoring), per the monitoring design.
-4. Intervals that adapt faster when the error level changes (wind, November).
+4. Wind intervals are still too narrow in November; adaptive intervals helped only partly.
 
 **Proposed tasks for the team (2026-12-15):**
 - **Eliseo:** review the baseline and CI PRs (leakage, validation); close PR #17 and delete
