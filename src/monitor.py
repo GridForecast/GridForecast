@@ -64,8 +64,9 @@ def daily_mae(results: pd.DataFrame, column: str) -> pd.Series:
     return pd.Series(err.groupby(dates).mean().values, index=pd.to_datetime(sorted(set(dates))))
 
 
-def read_mae_history(target: str, path: Path = MAE_HISTORY) -> pd.Series:
+def read_mae_history(target: str, path: Path | None = None) -> pd.Series:
     """Return the persisted daily MAE series for one target (empty if none)."""
+    path = path or MAE_HISTORY
     if not path.exists():
         return pd.Series(dtype=float)
     df = pd.read_parquet(path)
@@ -74,9 +75,10 @@ def read_mae_history(target: str, path: Path = MAE_HISTORY) -> pd.Series:
 
 
 def save_mae_history(
-    target: str, ours: pd.Series, path: Path = MAE_HISTORY
+    target: str, ours: pd.Series, path: Path | None = None
 ) -> pd.Series:
     """Merge today's daily MAE into the history, keeping the last HISTORY_DAYS days."""
+    path = path or MAE_HISTORY
     combined = pd.concat([read_mae_history(target, path), ours])
     combined = combined.groupby(level=0).last().sort_index().tail(HISTORY_DAYS)
 

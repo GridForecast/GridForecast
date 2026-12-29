@@ -78,14 +78,16 @@ def test_error_check_uses_persisted_90_day_median():
     dates = pd.Series(results.index.date, index=results.index)
     last_2 = set(sorted(set(dates))[-2:])
     results.loc[dates.isin(last_2), "gbm"] = (
-        results.loc[dates.isin(last_2), "actual"] + 400
+        results.loc[dates.isin(last_2), "actual"] + 300
     )
-    # Historical median of ~160 MW makes today's ~400 MW daily MAE > 25% above it,
-    # while the 14-day rolling mean alone would stay below the threshold.
+    # With only 14 days, the median (~160 MW) moves with the spike and the
+    # 25% rule does not fire; a 90-day history with a calmer 100 MW median
+    # makes the same ~180 MW rolling MAE trigger the alert.
     history = pd.Series(
-        160.0,
+        100.0,
         index=pd.date_range("2025-10-01", periods=90, freq="D"),
     )
+    assert not check_error(results, window_days=14)[1]
     _, alerts = check_error(results, window_days=14, median_history=history)
     assert any("90-day median" in a for a in alerts)
 
@@ -115,11 +117,11 @@ def test_coverage_check_flags_undercoverage():
 
 def test_wind_gets_an_extra_watch_near_the_lower_bound():
     results = _predictions()
-    # ~76% / ~86% coverage: inside the alarm bands but close to the lower bound.
-    results["gbm_lo80"] = results["gbm"] - 235
-    results["gbm_hi80"] = results["gbm"] + 235
-    results["gbm_lo90"] = results["gbm"] - 295
-    results["gbm_hi90"] = results["gbm"] + 295
+    # ~76.6% / ~86.4% coverage: inside the alarm bands but close to the lower bound.
+    results["gbm_lo80"] = results["gbm"] - 238
+    results["gbm_hi80"] = results["gbm"] + 238
+    results["gbm_lo90"] = results["gbm"] - 298
+    results["gbm_hi90"] = results["gbm"] + 298
     _, alerts = monitor_target("wind", results)
     assert not red_alerts(alerts)
     assert any(a.startswith("WATCH") and "wind" in a for a in alerts)
